@@ -33,7 +33,7 @@ class FakeSuggester:
         self.calls.append((description, list(existing_tasks)))
         if self.error:
             raise self.error
-        return ai_suggest.normalize_tasks(self.tasks)
+        return {"tasks": ai_suggest.normalize_tasks(self.tasks), "reply": None}
 
 
 SUGGESTED = [
@@ -317,9 +317,63 @@ def test_openrouter_bad_answers_are_reported(db, body, code):
 
 def test_parse_suggestions_tolerates_wrapped_json():
     text = 'Here you go: {"tasks": [{"id": 1, "title": " Do  it ", "prerequisites": null}]} Thanks!'
-    assert ai_suggest.parse_suggestions(text) == [
-        {"id": "1", "title": "Do it", "description": "", "prerequisites": []}
-    ]
+    assert ai_suggest.parse_suggestions(text) == {
+        "tasks": [{"id": "1", "title": "Do it", "description": "", "prerequisites": []}],
+        "reply": None,
+    }
+
+
+# ---------- messages that are not work to plan ("how are you") ----------
+
+def test_off_topic_message_gets_the_fixed_reply_and_no_tasks(db):
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps({"tasks": []}))))
+    before = snapshot(db)
+    resp = client.post("/api/suggestions", json={"description": "how are you"})
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["tasks"] == [] and data["issues"] == []
+    assert data["reply"] == ai_suggest.OFF_TOPIC_REPLY
+    assert snapshot(db) == before
+
+
+def test_off_topic_reply_is_identical_every_time(db):
+    """Whatever text the model adds, users always see the same English introduction."""
+    answers = [{"tasks": []}, {"tasks": None}, {"tasks": [], "reply": "我很好，謝謝！"},
+               {"tasks": [], "reply": "Sure! Ask me anything."}]
+    replies = set()
+    for answer in answers:
+        client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+        replies.add(client.post("/api/suggestions", json={"description": "hi"}).get_json()["reply"])
+    assert replies == {ai_suggest.OFF_TOPIC_REPLY}
+    assert ai_suggest.OFF_TOPIC_REPLY.isascii()  # English only
+
+
+def test_work_description_has_no_reply(db):
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps({"tasks": SUGGESTED}))))
+    data = client.post("/api/suggestions", json={"description": "plan"}).get_json()
+    assert len(data["tasks"]) == 3 and data["reply"] is None
+
+
+def test_text_from_the_model_next_to_real_tasks_is_ignored():
+    payload = {"tasks": [{"id": "T1", "title": "A"}], "reply": "Hi"}
+    assert ai_suggest.parse_suggestions(json.dumps(payload)) == {
+        "tasks": [{"id": "T1", "title": "A", "description": "", "prerequisites": []}],
+        "reply": None,
+    }
+
+
+@pytest.mark.parametrize("payload", [{}, {"reply": "Hi"}, {"tasks": "none"}])
+def test_answer_without_a_tasks_list_is_still_bad_format(payload):
+    with pytest.raises(SuggestionError) as err:
+        ai_suggest.parse_suggestions(json.dumps(payload))
+    assert err.value.code == "bad_format"
+
+
+def test_prompt_asks_for_an_empty_list_instead_of_invented_tasks():
+    prompt = ai_suggest.SYSTEM_PROMPT
+    assert '{"tasks": []}' in prompt
+    assert "Do not invent tasks" in prompt
+    assert '"reply"' not in prompt  # the model no longer writes the answer itself
 
 
 # ---------- provider selection: AI_PROVIDER=openrouter (default) or groq ----------
