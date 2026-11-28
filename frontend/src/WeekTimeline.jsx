@@ -177,6 +177,68 @@ function ScheduledCard({ item, issues, gpu, selected, highlighted, resizing, can
   );
 }
 
+function MemberHeader({ member, onRename }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(member.name);
+  const cancelledRef = useRef(false);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (editing) inputRef.current?.select();
+  }, [editing]);
+
+  if (!onRename) return member.name;
+
+  const commit = async () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
+    const next = draft.trim();
+    setEditing(false);
+    if (!next || next === member.name) return;
+    await onRename(member.id, next);
+  };
+
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        className="wt-member-input"
+        value={draft}
+        maxLength={80}
+        aria-label={`Rename ${member.name}`}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.currentTarget.blur();
+          } else if (e.key === "Escape") {
+            cancelledRef.current = true;
+            setDraft(member.name);
+            setEditing(false);
+          }
+        }}
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="wt-member-btn"
+      title="Click to rename"
+      onClick={() => {
+        cancelledRef.current = false;
+        setDraft(member.name);
+        setEditing(true);
+      }}
+    >
+      {member.name}
+    </button>
+  );
+}
+
 /**
  * Props
  *   members         [{ id, name }]
@@ -187,6 +249,8 @@ function ScheduledCard({ item, issues, gpu, selected, highlighted, resizing, can
  *   onDropTask      (taskId, memberId, date) => void
  *   onResizeTask    (taskId, plannedStart, plannedEnd) => void, once per resize
  *   onSelectTask    (taskId, cardRect) => void
+ *   onRenameMember  (memberId, name) => Promise<void>
+ *   onManageMembers () => void
  *   onChangePrerequisites  async (taskId, prerequisiteIds) => board data; enables editing in the
  *                   dependency graph (without it the graph is view-only)
  *   issuesByTask    { taskId: [{ severity, code, message }] }
@@ -203,6 +267,8 @@ export default function WeekTimeline({
   onDropTask,
   onResizeTask,
   onSelectTask,
+  onRenameMember,
+  onManageMembers,
   onChangePrerequisites,
   issuesByTask = {},
   selectedId = null,
@@ -390,7 +456,7 @@ export default function WeekTimeline({
             const w = workByMember[m.id];
             return (
               <div key={m.id} className="wt-member" style={{ gridRow: 1, gridColumn: ci + 2 }}>
-                <span className="wt-member-name">{m.name}</span>
+                <MemberHeader member={m} onRename={onRenameMember} />
                 <span
                   className="wt-member-load"
                   title={
@@ -477,6 +543,17 @@ export default function WeekTimeline({
           })}
         </div>
       </div>
+      {onManageMembers && (
+        <button
+          type="button"
+          className="wt-member-fab"
+          aria-label="Manage members"
+          title="Add or manage members"
+          onClick={onManageMembers}
+        >
+          +
+        </button>
+      )}
     </section>
   );
 }
