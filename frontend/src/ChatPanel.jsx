@@ -629,7 +629,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
         <div className="msg system">
           <strong>Plan work with AI</strong>
           <p>
-            Describe the work coming up. The assistant suggests candidate tasks with their
+            Describe the machine learning experiment work coming up. The assistant suggests candidate tasks with their
             prerequisites. Pick the ones you want, edit them if needed, then add them to the Task Pool
             and drag the cards onto the Timeline.
           </p>

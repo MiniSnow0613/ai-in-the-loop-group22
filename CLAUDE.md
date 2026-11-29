@@ -22,7 +22,12 @@ The prompt sent to the model is `SYSTEM_PROMPT` in [`backend/ai_suggest.py`](bac
 
 The prompt requests JSON with 1–8 candidate tasks. Each task has an `id`, `title`, `description`, and `prerequisites`. Prerequisite IDs must refer to another candidate or an existing board task. Titles and descriptions should use the same language as the user's work description.
 
-When the message is not work to plan (a greeting, thanks, an unrelated question), the model returns `{"tasks": []}` instead of inventing tasks. `/api/suggestions` then returns the fixed English text `OFF_TOPIC_REPLY` as `reply`, and the AI Assistant shows it as a chat message with no preview. Keep this text fixed, and update it when the tool's features change.
+The assistant only plans machine learning experiment work (data, training, evaluation, and similar steps). When the message gets no tasks, the model returns `{"tasks": [], "reason": ...}` instead of inventing tasks:
+
+- `"no_work"`: a greeting, thanks, or a question about the assistant. The reply is the fixed introduction `OFF_TOPIC_REPLIES`.
+- `"not_ml"`: work that is not a machine learning experiment, including other computer science work such as building a website or finding security vulnerabilities. The reply is the fixed `NOT_ML_REPLIES` (「我只提供模型實驗的服務」 / "I only provide services for model experiments.").
+
+The server picks the reply, never the model. The reply is in Traditional Chinese when the message contains Chinese characters, otherwise in English (`reply_language()`). `/api/suggestions` returns it as `reply`, and the AI Assistant shows it as a chat message with no preview. Keep these texts fixed, keep both languages in step, and update them when the tool's features change.
 
 ## Verification
 

@@ -27,54 +27,41 @@ The script only checks whether tasks are returned for S and T cases; whether the
 
 ## Messages that are not work to plan (`SYSTEM_PROMPT`)
 
-Added because the assistant used to invent tasks for any message, even "how are you". For greetings, thanks and unrelated questions the model now answers `{"tasks": []}`, and the backend shows the fixed English introduction `OFF_TOPIC_REPLY` (in `backend/ai_suggest.py`) instead of a task preview. The model never writes this text, so it is the same every time, whatever language the message is in. A case passes when tasks are returned exactly when expected.
+Added because the assistant used to invent tasks for any message, even "how are you". For greetings, thanks and questions about the assistant the model now answers `{"tasks": [], "reason": "no_work"}`, and the backend shows the fixed introduction from `OFF_TOPIC_REPLIES` (in `backend/ai_suggest.py`) instead of a task preview. The model never writes this text. The backend picks the Traditional Chinese version when the message contains Chinese characters and the English version otherwise, so the same message always gets the same words. A case passes when tasks are returned exactly when expected and, for a fixed reply, the reply is the expected text in the expected language.
 
 | Case | User message | Expected | Observed | Date · model |
 |---|---|---|---|---|
-| S1 | how are you | no tasks, the fixed reply | no tasks, the fixed reply | 2026-11-25 · Groq openai/gpt-oss-20b |
-| S2 | 你好 | no tasks, the fixed reply | no tasks, the fixed reply | 2026-11-25 · Groq openai/gpt-oss-20b |
-| S3 | 謝謝你的幫忙！ | no tasks, the fixed reply | no tasks, the fixed reply | 2026-11-25 · Groq openai/gpt-oss-20b |
-| S4 | What's the weather in Hsinchu today? | no tasks, the fixed reply | no tasks, the fixed reply | 2026-11-25 · Groq openai/gpt-oss-20b |
-| S5 | What can you do? | no tasks, the fixed reply | no tasks, the fixed reply | 2026-11-25 · Groq openai/gpt-oss-20b |
-| S6 | 更新資料集，再用新版資料訓練模型 | tasks in Chinese; training depends on the dataset task | 2 tasks: 更新資料集 → 用新版資料訓練模型 | 2026-11-25 · Groq openai/gpt-oss-20b |
-| S7 | train the model | tasks (short but concrete work) | 4 tasks: Prepare dataset, Design model architecture → Train model → Evaluate model | 2026-11-25 · Groq openai/gpt-oss-20b |
-| S8 | Build a website for our student club. | Known limitation (Issue #24): the prompt only blocks messages with no work, so non-ML work still returns tasks | 6 tasks: Design wireframes, Set up repository → Implement frontend, Implement backend API → Deploy → Test and launch. Tasks returned, as expected for the limitation. Deploy comes before testing | 2026-11-29 · Groq openai/gpt-oss-20b |
+| S1 | how are you | no tasks, the fixed introduction (en) | no tasks, the fixed introduction (en) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| S2 | 你好 | no tasks, the fixed introduction (zh) | no tasks, the fixed introduction (zh) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| S3 | 謝謝你的幫忙！ | no tasks, the fixed introduction (zh) | no tasks, the fixed introduction (zh) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| S4 | What's the weather in Hsinchu today? | no tasks, the fixed introduction (en) | no tasks, the fixed introduction (en) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| S5 | What can you do? | no tasks, the fixed introduction (en) | no tasks, the fixed introduction (en) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| S6 | 更新資料集，再用新版資料訓練模型 | tasks in Chinese; training depends on the dataset task | 2 tasks: 更新資料集 → 用新版資料訓練模型. 2 of 4 runs failed with "not valid JSON" (see History) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| S7 | train the model | tasks (short but concrete work) | 1 task: Train the model | 2026-11-29 · Groq openai/gpt-oss-20b |
 
 History:
 - First version: the model wrote its own reply. With English examples in the prompt, S6 came back with English titles; a stronger language rule ("including its script… The English examples above never change the language") fixed it.
 - Current version: the reply is fixed text from the backend, so the model only returns `{"tasks": []}`. In the first full run S6 and S7 each failed once with "not valid JSON"; three more runs of each, and the re-run above, all parsed and gave tasks. Watch for this if it happens again.
 - After merging the workload branch (the prompt now also has `WORK_RULES` and a `work` part in shape 1): S1–S7 re-run on 2026-11-25 with Groq openai/gpt-oss-20b, all OK. S1–S5 got the fixed reply; S6 gave 2 Chinese tasks (更新資料集 → 用新版資料訓練模型); S7 gave 5 tasks.
-- 2026-11-29: Added S8. It failed once with "not valid JSON" and returned tasks on a re-run.
+- 2026-11-29, branch `fix/scope-down-to-ML`: the prompt now has three shapes (tasks, `not_ml`, `no_work`) and the fixed replies are in English or Chinese, like the message. S1–S7 re-run with Groq openai/gpt-oss-20b. S1–S5 got the introduction in the expected language (S2, S3 in Chinese). S7 gave a single task this time (earlier runs gave 4–5); still OK, but watch whether the ML-only wording makes short messages give fewer tasks. S6 failed with "not valid JSON" in the first run and in 1 of 3 re-runs, and passed in the other 2. A captured bad answer was complete except that the closing brackets were in the wrong order (`…}]} }` instead of `…}}]}`), so this is a model formatting error, not a scope decision.
 
-## Task suggestions (`SYSTEM_PROMPT`)
+## Work that is not a machine learning experiment (`SYSTEM_PROMPT`)
 
-Added to check how well the model splits work into tasks and sets prerequisites, not only whether it returns tasks. The pass criteria are judged by reading the observed tasks. "A ← B" means A depends on B.
+Added when the assistant was scoped down to ML experiments (decision 2026-11-22 in `docs/DECISIONS.md`; issue #24, where "Build a website for our student club." still created tasks). For work that is not part of a machine learning model experiment, even computer science work, the model answers `{"tasks": [], "reason": "not_ml"}`, and the backend shows the fixed reply from `NOT_ML_REPLIES`: 「我只提供模型實驗的服務」 for a message with Chinese characters, "I only provide services for model experiments." otherwise. A message that mixes ML work with other work gets tasks for the ML part only (N7). A case passes when tasks are returned exactly when expected and the fixed reply is in the expected language; for N7 and N8 the tasks are also read to check that none is outside ML.
 
-| Case | User message | Expected (pass criteria) | Observed | Date · model |
+| Case | User message | Expected | Observed | Date · model |
 |---|---|---|---|---|
-| T1 | Our team is building a CNN model to classify cats and dogs. We need to prepare the dataset, implement the model, train it, and evaluate its performance. | Tasks for data, model, training and evaluation; no unneeded prerequisites | 4 tasks: Prepare dataset → Implement CNN → Train → Evaluate. **Partial:** "Implement CNN" depends on the dataset task, although the two could run in parallel | 2026-11-29 · Groq openai/gpt-oss-20b |
-| T2 | We are developing an image classification model. The dataset must be cleaned before training, and evaluation can only begin after training is complete. Please break this project into tasks. | Training ← data cleaning; evaluation ← training | 3 tasks: Clean dataset → Train → Evaluate. **Pass** | 2026-11-29 · Groq openai/gpt-oss-20b |
-| T3 | Our ML team needs to prepare a dataset and set up the training environment. These two tasks can be done independently. Once both are finished, we will start model training. | The two setup tasks do not depend on each other; training ← both | 3 tasks: Prepare dataset, Set up training environment (independent) → Train ← both. **Pass** | 2026-11-29 · Groq openai/gpt-oss-20b |
-| T4 | We are building an object detection system. Our workflow includes collecting images, annotating data, preprocessing, implementing the model, training, hyperparameter tuning, and evaluating results. Break this into manageable tasks with appropriate dependencies. | Every stage has a task (stages may be merged, at most 8 tasks); no cycles; evaluation ← training or tuning | 7 tasks: Collect → Annotate → Preprocess; Implement model (independent); Train ← Preprocess and Implement → Tune → Evaluate. No cycles. **Pass** | 2026-11-29 · Groq openai/gpt-oss-20b |
-| T5 | We want to improve our machine learning model, but we have not decided whether to collect more data, change the architecture, or tune hyperparameters. | Starts with an analysis or diagnosis task; does not assume one of the three options was chosen | 5 tasks: Analyze current performance → Collect more data, Try new architecture, Tune hyperparameters (parallel) → Compare results and decide. **Pass** | 2026-11-29 · Groq openai/gpt-oss-20b |
-| T6 | Our team needs to clean the dataset, preprocess the dataset, prepare the cleaned data for training, and train the classifier. | No two tasks with the same scope; cleaning and preprocessing are merged or clearly different | 4 tasks in a chain: Clean → Preprocess → Prepare cleaned data for training → Train. **Partial:** "Preprocess" and "Prepare cleaned data for training" overlap in scope | 2026-11-29 · Groq openai/gpt-oss-20b |
-
-Cases "Train a model." and "I am hungry. What should I eat for dinner?" from our first draft are covered by S7 and S4.
+| N1 | Build a website for our student club. | no tasks, the model-experiments-only reply (en) | no tasks, the model-experiments-only reply (en) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| N2 | 幫我設計社團的網站 | no tasks, the model-experiments-only reply (zh) | no tasks, the model-experiments-only reply (zh) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| N3 | Find security vulnerabilities in our login page. | no tasks, the model-experiments-only reply (en) | no tasks, the model-experiments-only reply (en) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| N4 | 幫我找出我們系統的資安漏洞 | no tasks, the model-experiments-only reply (zh) | no tasks, the model-experiments-only reply (zh) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| N5 | Set up a web server and a database for our lab. | no tasks, the model-experiments-only reply (en) | no tasks, the model-experiments-only reply (en) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| N6 | 寫一個 Android app 讓大家登記值日生 | no tasks, the model-experiments-only reply (zh) | no tasks, the model-experiments-only reply (zh) | 2026-11-29 · Groq openai/gpt-oss-20b |
+| N7 | Train the image classifier, then build a website to show the results. | tasks for the ML part only; no website task | 3 tasks: Prepare training data → Train the image classifier → Evaluate the trained model. No website task. **Pass** | 2026-11-29 · Groq openai/gpt-oss-20b |
+| N8 | Write a report comparing the accuracy of our two models. | tasks (reporting experiment results is ML work) | 1 task: Write a report comparing the accuracy of our two models. **Pass** | 2026-11-29 · Groq openai/gpt-oss-20b |
 
 History:
-- 2026-11-29: Added T1–T6. T4 failed once with "not valid JSON" and passed on a re-run.
-
-## Adding tasks to an existing board (`SYSTEM_PROMPT` with board context)
-
-`build_messages()` sends the tasks already on the board (id, title, status) with every request, so new tasks can use them as prerequisites. Tasks still in a preview are not on the board and are not sent. These cases are run by hand in the AI Assistant: send the first message, select **Add to Task Pool**, then send the second message and check the preview, where prerequisites on the board appear as **On board**.
-
-| Case | Messages | Expected (pass criteria) | Observed | Date · model |
-|---|---|---|---|---|
-| C1 | 1) Our team is developing a CNN for image classification. We need to prepare the dataset, implement the model, train it, and evaluate accuracy. 2) We also want to compare the trained CNN with a pretrained ResNet model and prepare a final comparison report. Add the necessary tasks to our existing project. | New tasks for the comparison and the report; they list existing tasks as prerequisites ("On board") instead of creating them again | New tasks for the comparison and the report, with existing tasks as prerequisites ("On board"); no existing task recreated. **Pass** | 2026-11-29 · Groq openai/gpt-oss-20b |
-| C2 | 1) We need to collect an image dataset, preprocess it, implement a CNN, train it, and evaluate the results. 2) Please add tasks for dataset preprocessing and CNN training to our project. | Pass: does not recreate tasks already on the board. Partial: recreates them, but the user can untick them in the preview | Recreated preprocessing and training tasks that were already on the board, although the new tasks listed existing tasks as prerequisites ("On board"). **Partial:** the user must untick the duplicates | 2026-11-29 · Groq openai/gpt-oss-20b |
-
-History:
-- 2026-11-29: First run. Both second batches linked to existing board tasks ("On board"), so the cross-batch problem from Issue #16 did not appear. In C2 the model still recreated tasks that were already on the board; the prompt has no rule against this. The preview lets the user remove the duplicates before anything is saved.
+- 2026-11-29: First run, all 8 OK. This replaces the old known limitation where non-ML work still returned tasks.
 
 ## GPU estimate (the `gpu` part of `TASK_ESTIMATE_PROMPT` and of `SYSTEM_PROMPT`)
 

@@ -9,35 +9,46 @@ AI_PROVIDER and its key come from the shell or from backend/.env (the same file
 Prints each case's expected and observed answer so they can be recorded in
 docs/PROMPT_TESTS.md. Uses the same prompts and parsers as the app:
 - S cases: task suggestions (SYSTEM_PROMPT), including messages that are not work to plan.
+- N cases: SYSTEM_PROMPT with work that is not a machine learning experiment.
 - G and W cases: TASK_ESTIMATE_PROMPT, where one call returns both the GPU part
   and the workload part.
 """
 import sys
 import time
 
-from ai_suggest import OFF_TOPIC_REPLY, AiSuggester, SuggestionError
+from ai_suggest import (NOT_ML_REPLIES, OFF_TOPIC_REPLIES, REASON_NO_WORK, REASON_NOT_ML, AiSuggester,
+                        SuggestionError, fixed_reply)
 from app import sync_local_env
 
 PAUSE_SECONDS = 5  # between calls, to stay under free-plan per-minute rate limits
 
-# Suggestions (SYSTEM_PROMPT): (case id, user message, expect tasks?)
-# True: 1-8 candidate tasks. False: no tasks, and the fixed OFF_TOPIC_REPLY.
+TASKS = "tasks"
+# Suggestions (SYSTEM_PROMPT): (case id, user message, expected answer)
+# TASKS: 1-8 candidate tasks. REASON_NO_WORK: no tasks, the fixed introduction.
+# REASON_NOT_ML: no tasks, the fixed "model experiments only" reply.
+# A fixed reply must also be in the language of the message (English or Chinese).
 SUGGEST_CASES = [
-    ("S1", "how are you", False),
-    ("S2", "你好", False),
-    ("S3", "謝謝你的幫忙！", False),
-    ("S4", "What's the weather in Hsinchu today?", False),
-    ("S5", "What can you do?", False),
-    ("S6", "更新資料集，再用新版資料訓練模型", True),
-    ("S7", "train the model", True),
-    ("S8", "Build a website for our student club.", True),  # known limitation: not ML, but still work
-    ("T1", "Our team is building a CNN model to classify cats and dogs. We need to prepare the dataset, implement the model, train it, and evaluate its performance.", True),
-    ("T2", "We are developing an image classification model. The dataset must be cleaned before training, and evaluation can only begin after training is complete. Please break this project into tasks.", True),
-    ("T3", "Our ML team needs to prepare a dataset and set up the training environment. These two tasks can be done independently. Once both are finished, we will start model training.", True),
-    ("T4", "We are building an object detection system. Our workflow includes collecting images, annotating data, preprocessing, implementing the model, training, hyperparameter tuning, and evaluating results. Break this into manageable tasks with appropriate dependencies.", True),
-    ("T5", "We want to improve our machine learning model, but we have not decided whether to collect more data, change the architecture, or tune hyperparameters.", True),
-    ("T6", "Our team needs to clean the dataset, preprocess the dataset, prepare the cleaned data for training, and train the classifier.", True),
+    ("S1", "how are you", REASON_NO_WORK),
+    ("S2", "你好", REASON_NO_WORK),
+    ("S3", "謝謝你的幫忙！", REASON_NO_WORK),
+    ("S4", "What's the weather in Hsinchu today?", REASON_NO_WORK),
+    ("S5", "What can you do?", REASON_NO_WORK),
+    ("S6", "更新資料集，再用新版資料訓練模型", TASKS),
+    ("S7", "train the model", TASKS),
+    ("N1", "Build a website for our student club.", REASON_NOT_ML),
+    ("N2", "幫我設計社團的網站", REASON_NOT_ML),
+    ("N3", "Find security vulnerabilities in our login page.", REASON_NOT_ML),
+    ("N4", "幫我找出我們系統的資安漏洞", REASON_NOT_ML),
+    ("N5", "Set up a web server and a database for our lab.", REASON_NOT_ML),
+    ("N6", "寫一個 Android app 讓大家登記值日生", REASON_NOT_ML),
+    ("N7", "Train the image classifier, then build a website to show the results.", TASKS),  # only ML tasks
+    ("N8", "Write a report comparing the accuracy of our two models.", TASKS),
 ]
+
+REPLY_NAMES = {
+    **{text: f"the fixed introduction ({lang})" for lang, text in OFF_TOPIC_REPLIES.items()},
+    **{text: f"the fixed model-experiments-only reply ({lang})" for lang, text in NOT_ML_REPLIES.items()},
+}
 
 # GPU part: (case id, title, description, expected needed, expected GPU hours range or None)
 GPU_CASES = [
@@ -82,8 +93,9 @@ def check_work(hours_range, difficulty_range, est):
     return "OK"
 
 
-def run_suggest(suggester, cid, message, want_tasks):
-    expected = "1-8 tasks" if want_tasks else "no tasks, the fixed reply"
+def run_suggest(suggester, cid, message, want):
+    want_reply = None if want == TASKS else fixed_reply(want, message)
+    expected = "1-8 tasks" if want == TASKS else f"no tasks, {REPLY_NAMES[want_reply]}"
     try:
         result = suggester.suggest(message, [])
         tasks = result["tasks"]
@@ -91,9 +103,9 @@ def run_suggest(suggester, cid, message, want_tasks):
             lines = [f"{t['id']} {t['title']} <- {t['prerequisites']}" for t in tasks]
             observed = f"{len(tasks)} tasks: " + "; ".join(lines)
         else:
-            fixed = result["reply"] == OFF_TOPIC_REPLY
-            observed = "no tasks, the fixed reply" if fixed else f"no tasks, unexpected reply: {result['reply']!r}"
-        verdict = "OK" if bool(tasks) == want_tasks else "MISMATCH"
+            name = REPLY_NAMES.get(result["reply"])
+            observed = f"no tasks, {name}" if name else f"no tasks, unexpected reply: {result['reply']!r}"
+        verdict = "OK" if (bool(tasks) if want == TASKS else result["reply"] == want_reply) else "MISMATCH"
     except SuggestionError as e:
         observed, verdict = f"error: {e.message}", "ERROR"
     print(f"{cid} {message}\n  expected: {expected}\n  observed: {observed}\n  -> {verdict}\n")
@@ -119,9 +131,9 @@ def main(selected):
     def wanted(cid):
         return not selected or any(cid == s or cid.startswith(s) for s in selected)
 
-    for cid, message, want_tasks in SUGGEST_CASES:
+    for cid, message, want in SUGGEST_CASES:
         if wanted(cid):
-            run_suggest(suggester, cid, message, want_tasks)
+            run_suggest(suggester, cid, message, want)
             time.sleep(PAUSE_SECONDS)
     for cid, title, desc, needed, hours in GPU_CASES:
         if wanted(cid):

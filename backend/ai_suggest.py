@@ -8,9 +8,11 @@ the browser never sees them.
 
 Flow:
   1. suggest():   ask the model for candidate tasks as JSON, parse and check the
-                  shape. Nothing is written to the database. A message that is
-                  not work to plan ("how are you") gets no tasks and the fixed
-                  OFF_TOPIC_REPLY.
+                  shape. Nothing is written to the database. A message with no
+                  work to plan ("how are you") gets no tasks and a fixed
+                  introduction; work that is not a machine learning experiment
+                  ("build a website") gets no tasks and the fixed NOT_ML_REPLIES.
+                  Fixed replies are in English or Chinese, like the message.
   2. validate_batch(): run again when the user accepts the preview. Checks that
                   every prerequisite exists (in the batch or on the board) and
                   that there are no circular dependencies. app.py then saves the
@@ -78,16 +80,61 @@ MIN_WORK_HOURS = 0.5
 MAX_WORK_HOURS = 1000     # same limit as schedule.MAX_WORK_HOURS
 MIN_DIFFICULTY, MAX_DIFFICULTY = 1, 5
 
-# Shown, word for word, whenever the model finds no work to plan in the message
-# ("how are you", "thanks", an unrelated question). Fixed text, so it is the same
-# every time and the same in every language.
-OFF_TOPIC_REPLY = (
-    "Hi! I'm the planning assistant for this team board. I can only help plan your team's work. "
-    "Describe what's coming up, for example \"update the dataset, then retrain the model\", "
-    "and I'll split it into candidate tasks with their prerequisites and estimated GPU hours. "
-    "You review and edit them before anything is added to the Task Pool. Then drag cards onto "
-    "the Timeline to give them an owner and dates, and book GPU time in the GPU schedule."
-)
+# Fixed replies shown instead of a task preview. The model never writes them: it only
+# says which kind of message it got (see SYSTEM_PROMPT), and the server picks the text.
+# Each reply exists in English and Traditional Chinese; the language follows the user's
+# message (see reply_language), so the same message always gets the same words.
+#
+# OFF_TOPIC_REPLIES: no work to plan at all ("how are you", "thanks", "what can you do?").
+OFF_TOPIC_REPLIES = {
+    "en": (
+        "Hi! I'm the planning assistant for this team board. I only help plan your team's "
+        "machine learning experiments. Describe what's coming up, for example \"update the dataset, "
+        "then retrain the model\", and I'll split it into candidate tasks with their prerequisites "
+        "and estimated GPU hours. You review and edit them before anything is added to the Task Pool. "
+        "Then drag cards onto the Timeline to give them an owner and dates, and book GPU time in the "
+        "GPU schedule."
+    ),
+    "zh": (
+        "嗨！我是這個團隊看板的規劃助理，只協助規劃團隊的機器學習模型實驗。請描述接下來要做的工作，"
+        "例如「更新資料集，再用新版資料重新訓練模型」，我會把它拆成候選任務，並列出前置任務和預估的 "
+        "GPU 時數。你可以先檢查和修改，確認後才會加入 Task Pool。接著把卡片拖到 Timeline 上指定負責人"
+        "和日期，並在 GPU schedule 預約 GPU 時間。"
+    ),
+}
+
+# NOT_ML_REPLIES: real work, but not part of a machine learning model experiment
+# (a website, a security audit, an app, an essay). Decision 2026-11-22 in docs/DECISIONS.md.
+NOT_ML_REPLIES = {
+    "en": "I only provide services for model experiments.",
+    "zh": "我只提供模型實驗的服務",
+}
+
+# English names kept for code that shows the default (English) text.
+OFF_TOPIC_REPLY = OFF_TOPIC_REPLIES["en"]
+NOT_ML_REPLY = NOT_ML_REPLIES["en"]
+
+# What the model puts in "reason" next to an empty task list.
+REASON_NO_WORK = "no_work"
+REASON_NOT_ML = "not_ml"
+
+# CJK ideographs (basic block and extension A). Any of them makes the reply Chinese.
+_HAN = re.compile(r"[㐀-䶿一-鿿]")
+
+
+def reply_language(text):
+    """'zh' when the message contains Chinese characters, else 'en'.
+
+    Decided by the server, not the model, so a message always gets the same
+    fixed reply. A mixed message such as "train 模型" counts as Chinese.
+    """
+    return "zh" if isinstance(text, str) and _HAN.search(text) else "en"
+
+
+def fixed_reply(reason, text):
+    """The fixed reply for an empty task list, in the language of `text`."""
+    replies = NOT_ML_REPLIES if reason == REASON_NOT_ML else OFF_TOPIC_REPLIES
+    return replies[reply_language(text)]
 
 # Shared by both prompts so the batch and the single-task estimate judge alike.
 GPU_RULES = """- "gpu": whether the task itself needs GPU compute, and roughly for how long.
@@ -120,20 +167,35 @@ WORK_RULES = """- "work": the human effort for the task, separate from any GPU o
     launch and monitor a model training run with an existing script: 2, 2 ·
     design and validate a new reward function or method: 64, 5."""
 
-SYSTEM_PROMPT = f"""You split a research team's upcoming work into tasks for a shared coordination board.
+SYSTEM_PROMPT = f"""You split a research team's upcoming machine learning experiment work into tasks for a shared
+coordination board. You only plan work that is part of a machine learning model experiment.
 
-Reply with JSON only: no prose, no Markdown, no code fences. Use exactly one of these two shapes.
+Reply with JSON only: no prose, no Markdown, no code fences. Use exactly one of these three shapes.
 
-1. The message describes work the team needs to do. Use this shape:
+1. The message describes machine learning experiment work. Use this shape:
 {{"tasks": [{{"id": "T1", "title": "...", "description": "...", "prerequisites": ["..."],
   "gpu": {{"needed": true, "hours": 6, "reason": "..."}},
   "work": {{"hours": 4, "difficulty": 3, "reason": "..."}}}}]}}
 
-2. The message does not describe any work to plan: a greeting, small talk, thanks, a question
-   unrelated to the team's work, or text with no task in it. Do not invent tasks. Reply exactly:
-{{"tasks": []}}
+2. The message describes work, but none of it is part of a machine learning model experiment.
+   This includes other computer science and software work, for example building or designing a
+   website or app, finding security vulnerabilities or penetration testing, setting up servers or
+   networks, general programming, or homework unrelated to a model. Do not plan it. Reply exactly:
+{{"tasks": [], "reason": "{REASON_NOT_ML}"}}
 
-If the message names any concrete work, even briefly (for example "train the model"), use shape 1.
+3. The message does not describe any work to plan: a greeting, small talk, thanks, a question
+   about you, or text with no task in it. Do not invent tasks. Reply exactly:
+{{"tasks": [], "reason": "{REASON_NO_WORK}"}}
+
+Machine learning experiment work means steps of building, running, or studying a model:
+collecting or simulating data for a model, labeling, cleaning, or preprocessing a dataset,
+implementing or changing a model, training or fine-tuning, hyperparameter tuning, evaluating
+or comparing models, analyzing results, setting up the training environment, and reporting
+experiment results.
+
+If the message names any concrete machine learning experiment work, even briefly (for example
+"train the model"), use shape 1. If it mixes such work with other work, use shape 1 and plan only
+the machine learning experiment work.
 
 Rules for shape 1:
 - Return 1 to 8 tasks.
@@ -496,17 +558,23 @@ def normalize_tasks(items, error=_bad_format):
     return clean
 
 
-def parse_suggestions(content):
-    """{"tasks": [...], "reply": None} or, when the model found no work to plan
-    (an empty list), {"tasks": [], "reply": OFF_TOPIC_REPLY}. Any text the model
-    adds itself is ignored, so the off-topic answer is always the same."""
+def parse_suggestions(content, message=""):
+    """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <fixed text>} when
+    the model returned no tasks.
+
+    The fixed text depends on the model's "reason" (not_ml: NOT_ML_REPLIES, anything
+    else: OFF_TOPIC_REPLIES) and on the language of the user's `message`. Any text
+    the model writes itself is ignored, so the same message always gets the same words.
+    """
     data = _extract_json(content)
     if isinstance(data, list):  # tolerate a bare list of tasks
         data = {"tasks": data}
     if not isinstance(data, dict) or "tasks" not in data:
         raise _bad_format('the "tasks" list is missing')
     if data["tasks"] in (None, []):
-        return {"tasks": [], "reply": OFF_TOPIC_REPLY}
+        reason = data.get("reason")
+        reason = reason.strip().lower() if isinstance(reason, str) else None
+        return {"tasks": [], "reply": fixed_reply(reason, message)}
     return {"tasks": normalize_tasks(data["tasks"]), "reply": None}
 
 
@@ -649,11 +717,11 @@ class AiSuggester:
         return provider, key
 
     def suggest(self, description, existing_tasks):
-        """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": OFF_TOPIC_REPLY}
-        when the message is not work to plan (a greeting, an unrelated question)."""
+        """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <fixed text>} when
+        the message is not machine learning experiment work to plan (see parse_suggestions)."""
         provider, key = self._provider_and_key()
         content = call_chat(provider, build_messages(description, existing_tasks), key, urlopen=self._urlopen)
-        return parse_suggestions(content)
+        return parse_suggestions(content, description)
 
     def estimate_task(self, title, description):
         """{"gpu": ... or None, "work": ... or None} for one task, from a single call."""
