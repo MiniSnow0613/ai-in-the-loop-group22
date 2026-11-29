@@ -339,13 +339,74 @@ def test_off_topic_message_gets_the_fixed_reply_and_no_tasks(db):
 def test_off_topic_reply_is_identical_every_time(db):
     """Whatever text the model adds, users always see the same English introduction."""
     answers = [{"tasks": []}, {"tasks": None}, {"tasks": [], "reply": "我很好，謝謝！"},
-               {"tasks": [], "reply": "Sure! Ask me anything."}]
+               {"tasks": [], "reply": "Sure! Ask me anything."},
+               {"tasks": [], "reason": "no_work"}, {"tasks": [], "reason": "something else"}]
     replies = set()
     for answer in answers:
         client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
         replies.add(client.post("/api/suggestions", json={"description": "hi"}).get_json()["reply"])
     assert replies == {ai_suggest.OFF_TOPIC_REPLY}
     assert ai_suggest.OFF_TOPIC_REPLY.isascii()  # English only
+
+
+# ---------- work that is not a machine learning experiment ("build a website") ----------
+
+@pytest.mark.parametrize("message", ["Build a website for our student club.",
+                                     "Find security vulnerabilities in our login page."])
+def test_non_ml_work_gets_the_fixed_scope_reply_and_no_tasks(db, message):
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps({"tasks": [], "reason": "not_ml"}))))
+    before = snapshot(db)
+    data = client.post("/api/suggestions", json={"description": message}).get_json()
+    assert data["tasks"] == [] and data["issues"] == []
+    assert data["reply"] == "I only provide services for model experiments."
+    assert snapshot(db) == before
+
+
+@pytest.mark.parametrize("message", ["幫我設計社團的網站", "找出我們登入頁面的資安漏洞"])
+def test_non_ml_work_in_chinese_gets_the_chinese_scope_reply(db, message):
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps({"tasks": [], "reason": "not_ml"}))))
+    data = client.post("/api/suggestions", json={"description": message}).get_json()
+    assert data["tasks"] == []
+    assert data["reply"] == "我只提供模型實驗的服務"
+
+
+def test_scope_reply_ignores_text_the_model_writes(db):
+    answer = {"tasks": [], "reason": " NOT_ML ", "reply": "Sorry, I can't build websites, but here is how..."}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    data = client.post("/api/suggestions", json={"description": "design a web page"}).get_json()
+    assert data["reply"] == ai_suggest.NOT_ML_REPLY
+
+
+# ---------- fixed replies follow the language of the message ----------
+
+def test_chinese_greeting_gets_the_chinese_introduction(db):
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps({"tasks": [], "reason": "no_work"}))))
+    data = client.post("/api/suggestions", json={"description": "你好"}).get_json()
+    assert data["reply"] == ai_suggest.OFF_TOPIC_REPLIES["zh"]
+
+
+@pytest.mark.parametrize("message, language", [
+    ("how are you", "en"),
+    ("Build a website", "en"),
+    ("", "en"),
+    ("你好", "zh"),
+    ("謝謝你的幫忙！", "zh"),
+    ("幫我 build 一個 website", "zh"),  # any Chinese character makes it Chinese
+])
+def test_reply_language(message, language):
+    assert ai_suggest.reply_language(message) == language
+
+
+def test_fixed_replies_exist_in_both_languages_and_never_change():
+    assert ai_suggest.NOT_ML_REPLIES == {"en": "I only provide services for model experiments.",
+                                         "zh": "我只提供模型實驗的服務"}
+    for replies in (ai_suggest.OFF_TOPIC_REPLIES, ai_suggest.NOT_ML_REPLIES):
+        assert set(replies) == {"en", "zh"}
+        assert replies["en"].isascii()
+        assert ai_suggest.reply_language(replies["zh"]) == "zh"
+    # Same message, same kind -> same words, whatever else the model says.
+    assert ai_suggest.fixed_reply("not_ml", "架網站") == ai_suggest.fixed_reply("not_ml", "設計網頁")
+    assert ai_suggest.fixed_reply(None, "hi") == ai_suggest.OFF_TOPIC_REPLY
 
 
 def test_work_description_has_no_reply(db):
@@ -371,9 +432,20 @@ def test_answer_without_a_tasks_list_is_still_bad_format(payload):
 
 def test_prompt_asks_for_an_empty_list_instead_of_invented_tasks():
     prompt = ai_suggest.SYSTEM_PROMPT
-    assert '{"tasks": []}' in prompt
+    assert '{"tasks": [], "reason": "no_work"}' in prompt
+    assert '{"tasks": [], "reason": "not_ml"}' in prompt
     assert "Do not invent tasks" in prompt
     assert '"reply"' not in prompt  # the model no longer writes the answer itself
+
+
+def test_prompt_limits_planning_to_machine_learning_experiments():
+    prompt = ai_suggest.SYSTEM_PROMPT
+    assert "only plan work that is part of a machine learning model experiment" in prompt
+    for example in ("website", "security vulnerabilities"):
+        assert example in prompt
+    # The fixed replies are chosen by the server; the model never sees them.
+    for text in (*ai_suggest.OFF_TOPIC_REPLIES.values(), *ai_suggest.NOT_ML_REPLIES.values()):
+        assert text not in prompt
 
 
 # ---------- provider selection: AI_PROVIDER=openrouter (default) or groq ----------
