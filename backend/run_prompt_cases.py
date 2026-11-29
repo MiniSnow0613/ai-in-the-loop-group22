@@ -30,6 +30,13 @@ SUGGEST_CASES = [
     ("S5", "What can you do?", False),
     ("S6", "更新資料集，再用新版資料訓練模型", True),
     ("S7", "train the model", True),
+    ("S8", "Build a website for our student club.", True),  # known limitation: not ML, but still work
+    ("T1", "Our team is building a CNN model to classify cats and dogs. We need to prepare the dataset, implement the model, train it, and evaluate its performance.", True),
+    ("T2", "We are developing an image classification model. The dataset must be cleaned before training, and evaluation can only begin after training is complete. Please break this project into tasks.", True),
+    ("T3", "Our ML team needs to prepare a dataset and set up the training environment. These two tasks can be done independently. Once both are finished, we will start model training.", True),
+    ("T4", "We are building an object detection system. Our workflow includes collecting images, annotating data, preprocessing, implementing the model, training, hyperparameter tuning, and evaluating results. Break this into manageable tasks with appropriate dependencies.", True),
+    ("T5", "We want to improve our machine learning model, but we have not decided whether to collect more data, change the architecture, or tune hyperparameters.", True),
+    ("T6", "Our team needs to clean the dataset, preprocess the dataset, prepare the cleaned data for training, and train the classifier.", True),
 ]
 
 # GPU part: (case id, title, description, expected needed, expected GPU hours range or None)
