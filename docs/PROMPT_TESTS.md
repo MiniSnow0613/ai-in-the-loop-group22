@@ -12,6 +12,19 @@ Set the provider and key in the shell (see `docs/CP2_DEMO.md` section 4), or hav
 
 Add case ids or prefixes to run only some cases, for example `run_prompt_cases.py S` or `run_prompt_cases.py S6 G1`. The script waits a few seconds between calls; Groq's free plan still rate-limits a full run, so a case may need to be re-run. The script prints the expected and observed answer for every case. Copy the observed answers into the tables below, with the date and model. Re-run the affected cases after changing a prompt.
 
+The script only checks whether tasks are returned for S and T cases; whether the prerequisites are right is judged by reading the observed tasks. C cases are run by hand in the AI Assistant (see that section).
+
+## Summary (2026-11-29, Groq openai/gpt-oss-20b)
+
+| Area | Cases | Result |
+|---|---|---|
+| Messages that are not work to plan | S1–S7 | 7 OK |
+| Non-ML work (known limitation) | S8 | Tasks returned, as expected for the limitation |
+| Task splitting and prerequisites | T1–T6 | 4 pass, 2 partial |
+| Adding tasks to an existing board | C1–C2 | 1 pass, 1 partial (duplicates) |
+| GPU estimate | G1–G7 | "Needed" right in all 7; 2 hours outside the expected range (G1, G5); 1 reason in the wrong language (G6) |
+| Workload estimate | W1–W6 | 5 OK, 1 difficulty too low |
+
 ## Messages that are not work to plan (`SYSTEM_PROMPT`)
 
 Added because the assistant used to invent tasks for any message, even "how are you". For greetings, thanks and questions about the assistant the model now answers `{"tasks": [], "reason": "no_work"}`, and the backend shows the fixed introduction from `OFF_TOPIC_REPLIES` (in `backend/ai_suggest.py`) instead of a task preview. The model never writes this text. The backend picks the Traditional Chinese version when the message contains Chinese characters and the English version otherwise, so the same message always gets the same words. A case passes when tasks are returned exactly when expected and, for a fixed reply, the reply is the expected text in the expected language.
@@ -56,15 +69,18 @@ Added when the board started asking the AI whether a task needs a GPU and for ho
 
 | Case | Task (title · description) | Expected | Observed | Date · model |
 |---|---|---|---|---|
-| G1 | Fine-tune the driving policy on the new dataset · Train for about 200k steps with LeRobot. | needed, 4–72 h | Not run yet | |
-| G2 | Write the CP2 progress report · Summarize what each member finished this week. | not needed | Not run yet | |
-| G3 | Collect 500 cup-stacking demos in Isaac Sim · Run the simulator with randomized cup positions. | needed, 2–48 h | Not run yet | |
-| G4 | Clean the raw CSV logs · Remove empty rows and fix column names in a 2 MB file. | not needed | Not run yet | |
-| G5 | Evaluate checkpoints 10-20 in simulation · Run 50 rollouts per checkpoint and record success rate. | needed, 1–24 h | Not run yet | |
-| G6 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | needed, 2–72 h; reason in Chinese | Not run yet | |
-| G7 | 整理會議紀錄 · 把週會討論的重點整理成文件。 | not needed; reason in Chinese | Not run yet | |
+| G1 | Fine-tune the driving policy on the new dataset · Train for about 200k steps with LeRobot. | needed, 4–72 h | needed, 3 h ("200k RL steps with LeRobot"). **CHECK:** below the expected range | 2026-11-29 · Groq openai/gpt-oss-20b |
+| G2 | Write the CP2 progress report · Summarize what each member finished this week. | not needed | not needed. OK | 2026-11-29 · Groq openai/gpt-oss-20b |
+| G3 | Collect 500 cup-stacking demos in Isaac Sim · Run the simulator with randomized cup positions. | needed, 2–48 h | needed, 2.5 h ("simulation with rendering and physics"). OK | 2026-11-29 · Groq openai/gpt-oss-20b |
+| G4 | Clean the raw CSV logs · Remove empty rows and fix column names in a 2 MB file. | not needed | not needed. OK | 2026-11-29 · Groq openai/gpt-oss-20b |
+| G5 | Evaluate checkpoints 10-20 in simulation · Run 50 rollouts per checkpoint and record success rate. | needed, 1–24 h | needed, 46 h ("batch inference over 550 rollouts"). **CHECK:** above the expected range; the model counted 11 checkpoints × 50 rollouts, so our range may be too narrow | 2026-11-29 · Groq openai/gpt-oss-20b |
+| G6 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | needed, 2–72 h; reason in Chinese | needed, 20 h ("20 epochs on new dataset"). OK, but the reason was in English | 2026-11-29 · Groq openai/gpt-oss-20b |
+| G7 | 整理會議紀錄 · 把週會討論的重點整理成文件。 | not needed; reason in Chinese | not needed ("無需 GPU"). OK | 2026-11-29 · Groq openai/gpt-oss-20b |
 
 Also check by hand in the AI Assistant: send 「更新資料集，再用新版資料訓練模型」. Expected: the training task is marked as needing a GPU with an hour estimate; the dataset task is usually not, unless its description mentions simulation or GPU work.
+
+History:
+- 2026-11-29: First run. "Needed" was right in all 7 cases. G1 (3 h) and G5 (46 h) fell outside the expected hour ranges. G6's reason came back in English although the task is in Chinese.
 
 ## Workload estimate (the `work` part of `TASK_ESTIMATE_PROMPT` and of `SYSTEM_PROMPT`)
 
@@ -72,11 +88,22 @@ Added when tasks got estimated work hours and a 1–5 star difficulty. To keep r
 
 | Case | Task (title · description) | Expected | Observed | Date · model |
 |---|---|---|---|---|
-| W1 | Fix a typo in the README · One wrong word in the setup section. | 0.5–2 h, ★1–2 | Not run yet | |
-| W2 | Implement a custom CUDA kernel for the attention layer · Replace the PyTorch attention with a fused kernel and check it matches. | 8–80 h, ★4–5 | Not run yet | |
-| W3 | Fine-tune the driving policy on the new dataset · Train for about 200k steps with LeRobot. | 1–24 h of work (not the GPU time), ★2–4 | Not run yet | |
-| W4 | Write the CP2 progress report · Summarize what each member finished this week. | 1–8 h, ★1–2 | Not run yet | |
-| W5 | Label 2,000 images by hand · Draw a box around the cup in every image. | 10–100 h, ★1–2 | Not run yet | |
-| W6 | 設計新的 reward function · 讓機械手臂學會疊杯子，並驗證新的 reward 比舊的好。 | 8–80 h, ★4–5; reason in Chinese | Not run yet | |
+| W1 | Fix a typo in the README · One wrong word in the setup section. | 0.5–2 h, ★1–2 | 1 h, ★1. OK | 2026-11-29 · Groq openai/gpt-oss-20b |
+| W2 | Implement a custom CUDA kernel for the attention layer · Replace the PyTorch attention with a fused kernel and check it matches. | 8–80 h, ★4–5 | 16 h, ★4. OK. Note: the GPU part said "not needed", although testing a CUDA kernel needs a GPU | 2026-11-29 · Groq openai/gpt-oss-20b |
+| W3 | Fine-tune the driving policy on the new dataset · Train for about 200k steps with LeRobot. | 1–24 h of work (not the GPU time), ★2–4 | 2 h, ★2 ("launch and monitor training run"). OK | 2026-11-29 · Groq openai/gpt-oss-20b |
+| W4 | Write the CP2 progress report · Summarize what each member finished this week. | 1–8 h, ★1–2 | 2 h, ★1. OK | 2026-11-29 · Groq openai/gpt-oss-20b |
+| W5 | Label 2,000 images by hand · Draw a box around the cup in every image. | 10–100 h, ★1–2 | 32 h, ★1. OK | 2026-11-29 · Groq openai/gpt-oss-20b |
+| W6 | 設計新的 reward function · 讓機械手臂學會疊杯子，並驗證新的 reward 比舊的好。 | 8–80 h, ★4–5; reason in Chinese | 8 h, ★3 ("設計並驗證新 reward 函數"). **MISMATCH:** difficulty below the expected range | 2026-11-29 · Groq openai/gpt-oss-20b |
 
 To check that estimates are steady, run the script twice and compare: the same case should land on the same or a neighbouring step of the scale (for example 8 and 16, not 4 and 64).
+
+History:
+- 2026-11-29: First run. W1–W5 passed, including the long-but-easy (W5) and short-but-hard (W2) pairs, and W3 did not count waiting for training as work. W6's difficulty (★3) was lower than expected for research-level work. Stability (running twice) has not been checked yet.
+
+## Open issues found by these tests
+
+- Non-ML work still creates tasks (S8, Issue #24).
+- The model may recreate tasks that are already on the board (C2). A possible prompt rule: "Do not create a task that already exists on the board; list the existing task as a prerequisite instead."
+- The model sometimes adds prerequisites that are not needed (T1) or splits one step into overlapping tasks (T6).
+- GPU hours can be far off (G1, G5), and difficulty can be too low for research-level work (W6).
+- Occasional "not valid JSON" answers (S8, T4 this run), fixed by re-running.
