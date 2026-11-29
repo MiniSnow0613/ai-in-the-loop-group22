@@ -20,7 +20,7 @@
 **What:** Handed over the code steward role from YinXuan1223 to GalahadJr-1214.
 **Why:** Routine role rotation / workload balancing.
 
-## 2026-11-22 —  Scope the application senario down to ML experiment
+## 2026-11-22 —  Scope the application scenario down to ML experiment
 **What:** We’re designing this with the assumption that users are only here to make their ML experiment workflows and collaboration smoother—not to do unrelated things like building web apps or running security tests.
 **Why:** Easier to deal with prompt dependency issue and generate test cases.
 
@@ -39,3 +39,7 @@
 ## 2026-11-25 — Editable dependency graph
 **What:** Add a dependency graph to the Timeline tab where users can view, add, and remove task dependencies. Every change is validated by the backend.
 **Why:** The Timeline shows when tasks happen but not which tasks wait for which, so the graph makes the order clear and easy to fix.
+
+## 2026-11-25 — Fixed reply for off-topic messages
+**What:** When a message contains no work to plan (a greeting, thanks or an unrelated question), the model returns no tasks and the server shows one fixed reply (OFF_TOPIC_REPLY) instead of letting the model write its own answer.
+**Why:** The model used to invent tasks for random input (issue #24). A fixed reply keeps the behavior predictable and easy to test.
