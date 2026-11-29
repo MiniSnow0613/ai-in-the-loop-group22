@@ -133,9 +133,39 @@ Model answers can differ between runs. Check the behavior described here, not th
 
 **GPU schedule.** Open the **GPU schedule** tab to book GPU time for a task. Two bookings on the same GPU cannot overlap.
 
-The full walkthrough, including GPU bookings and joining from another computer on the same network, is in [docs/CP2_DEMO.md](docs/CP2_DEMO.md) (in Chinese).
+The full walkthrough, including GPU bookings, is in [docs/CP2_DEMO.md](docs/CP2_DEMO.md) (in Chinese).
 
-### 9. Run the tests
+### 9. Let teammates join from another computer (same network)
+
+The board is shared through one server: one computer (the host) runs Flask and keeps the SQLite database, and teammates only open the board in their browsers. They do not need to clone the repo or install anything.
+
+By default (step 6) the server only accepts connections from the host itself. To let other computers on the same local network connect, the host stops that server with Ctrl+C and starts it like this from the repo root:
+
+```powershell
+$secureKey = Read-Host "Groq API key" -AsSecureString
+$env:GROQ_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
+Remove-Variable secureKey
+$env:AI_PROVIDER = "groq"
+$env:BOARD_DB_PATH = "backend\data\board_demo.db"
+.\backend\.venv\Scripts\python.exe -m flask --app backend\app.py run --host 0.0.0.0 --port 5001
+```
+
+- `--host 0.0.0.0` makes Flask accept connections from other devices; `--port 5001` sets the port (`$env:PORT` is not used in this mode).
+- This command does not read the key saved in `backend\.env`, so set `GROQ_API_KEY` and `AI_PROVIDER` in the same window, as above. Without them the board still works, but the AI Assistant shows `no API key`.
+
+Then:
+1. Connect the host and the teammates' computers to the same network that lets devices reach each other, for example the same Wi-Fi at home or in the lab.
+2. On the host, run `ipconfig` and find the **IPv4 Address** of the network adapter in use (for example `192.168.1.23`).
+3. On a teammate's computer, open `http://<host IPv4 address>:5001`, for example `http://192.168.1.23:5001`.
+4. Move a card on the teammate's computer. The host's browser shows the change within about 5 seconds (or after F5).
+
+If the page does not load on the teammate's computer:
+- The first time the server starts this way, Windows Firewall may ask whether to allow Python. Allow **private networks** only. If the host's network is set to **Public** in Windows, the firewall blocks the connection; set that network to **Private** (Settings → Network & internet → the Wi-Fi or Ethernet connection → Network profile type) only if you trust it.
+- Some public or guest Wi-Fi networks block devices from reaching each other. Use another network, such as a phone hotspot.
+
+**Security:** the board has no login. Anyone who can reach the host on this network can view and change the board, and use the AI Assistant with the host's key. Use this mode only on a network you trust, never on public Wi-Fi such as a café, and stop the server with Ctrl+C when you are done.
+
+### 10. Run the tests
 
 Automated backend tests (no API key or network needed; the AI is replaced by a fake model):
 
