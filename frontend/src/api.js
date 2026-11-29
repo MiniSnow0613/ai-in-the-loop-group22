@@ -36,6 +36,18 @@ export function fetchBoard() {
   return request("/api/board");
 }
 
+export function createMember(member) {
+  return request("/api/members", json("POST", member));
+}
+
+export function updateMember(memberId, changes) {
+  return request(`/api/members/${encodeURIComponent(memberId)}`, json("PATCH", changes));
+}
+
+export function deleteMember(memberId) {
+  return request(`/api/members/${encodeURIComponent(memberId)}`, { method: "DELETE" });
+}
+
 export function updateTask(taskId, changes) {
   return request(`/api/tasks/${encodeURIComponent(taskId)}`, json("PATCH", changes));
 }
@@ -48,6 +60,11 @@ export function createTask(task) {
 /** Ask the AI (in the background) whether a task needs a GPU and for how long. */
 export function requestGpuEstimate(taskId) {
   return request(`/api/tasks/${encodeURIComponent(taskId)}/gpu-estimate`, { method: "POST" });
+}
+
+/** Ask the AI again (in the background). parts: ["gpu"], ["work"] or both; only those are overwritten. */
+export function requestEstimate(taskId, parts) {
+  return request(`/api/tasks/${encodeURIComponent(taskId)}/estimate`, json("POST", { parts }));
 }
 
 export function deleteTask(taskId) {
