@@ -197,6 +197,7 @@ $env:PYTHONIOENCODING = "utf-8"
 - [Decisions Log](docs/DECISIONS.md)
 - [Evaluation Plan](docs/‎EVALUATION_PLAN.md)
 - [Project Checkpoint 1](docs\Group22_CP1.pdf)
+- [Project Checkpoint 2](docs\Group22_CP2.pdf)
 
 
 
