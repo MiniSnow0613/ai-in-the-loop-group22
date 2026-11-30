@@ -47,3 +47,7 @@
 ## 2026-11-29 — Fixed reply for non-ML work, in the user's language
 **What:** The AI Assistant only plans machine learning experiment work. For other work, even computer science work such as designing a website or finding security vulnerabilities, the model returns no tasks with `"reason": "not_ml"` and the server shows the fixed reply 「我只提供模型實驗的服務」 / "I only provide services for model experiments." Every fixed reply now has an English and a Traditional Chinese version; the server picks Chinese when the message contains Chinese characters.
 **Why:** Follows the 2026-11-22 decision to scope the tool down to ML experiments (issue #24: non-ML work still created tasks). Choosing the language in the server keeps the reply the same every time for the same message.
+
+## 2026-11-30 — Add Claude Code security rules
+**What:** Add shared permission rules and security guidelines to restrict Claude Code's access to sensitive files.
+**Why:** Reduce the risk of exposing API keys, credentials, and private data during AI-assisted development.
