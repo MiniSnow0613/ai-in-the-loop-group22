@@ -16,4 +16,11 @@ frontend/dist/
 
 # Local environment variables / API keys
 .env
+.env.*
+*.pem
+*.key
+secrets/
+credentials/
 
+# Local Claude Code permissions
+.claude/settings.local.json

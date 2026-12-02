@@ -16,6 +16,16 @@ the Task Pool.
 - Keep AI suggestions in preview until the user selects **Add to Task Pool**. Before saving, validate that prerequisite IDs exist and that the proposed dependencies contain no cycles.
 - Keep provider API keys in backend environment variables. Do not expose keys in frontend code, API responses, logs, or committed files.
 
+## Security and Privacy
+
+- Do not read, modify, or expose sensitive files, including `.env`, `.env.*`, private keys, credentials, and secrets.
+- Do not bypass permission restrictions through shell commands, scripts, search tools, or other tools.
+- Do not access runtime database contents without explicit user approval.
+- Use fake credentials or mock data when testing features that require sensitive information.
+- Keep API keys and other credentials out of prompts, logs, API responses, documentation, and Git commits.
+- Do not modify the project's security settings without explicit user approval.
+- Project-level permission rules are defined in `.claude/settings.json`. They provide basic protection but do not guarantee complete isolation from external programs.
+
 ## AI Assistant prompt
 
 The prompt sent to the model is `SYSTEM_PROMPT` in [`backend/ai_suggest.py`](backend/ai_suggest.py). The function `build_messages()` adds the user's work description and existing board task context.
