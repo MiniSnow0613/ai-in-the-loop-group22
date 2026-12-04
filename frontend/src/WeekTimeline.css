@@ -8,6 +8,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  background: var(--panel-primary);
 }
 
 /* In the app, the Timeline takes the space above the Task Pool. */
@@ -22,13 +23,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 12px 16px;
+  background: var(--panel-primary-head);
   border-bottom: 1px solid var(--line);
 }
 
 .wt-head h2 {
-  font-size: 0.95rem;
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
   font-weight: 600;
+  letter-spacing: -0.015em;
   margin: 0;
 }
 
@@ -45,21 +49,35 @@
 }
 
 .wt-nav .btn {
-  padding: 3px 10px;
+  padding: 4px 11px;
   font-size: 0.8rem;
 }
 
 .wt-range {
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text);
   margin-left: 6px;
 }
 
 .wt-head .wt-graph-btn {
   align-self: center;
   margin-left: auto;
-  padding: 3px 10px;
+  padding: 5px 12px;
   font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  box-shadow: 0 1px 2px rgba(41, 73, 122, 0.08);
+}
+
+.wt-head .wt-graph-btn:hover:not(:disabled) {
+  color: #fffdf9;
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 3px 10px rgba(41, 73, 122, 0.22);
 }
 
 .wt-scroll {
@@ -78,39 +96,43 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--panel);
+  background: var(--panel-primary-head);
   border-bottom: 1px solid var(--line-strong);
-  padding: 8px 10px;
+  padding: 9px 11px;
 }
 
 .wt-member {
   font-weight: 600;
   border-left: 1px solid var(--line);
   display: flex;
+  flex-direction: column;
+  gap: 3px;
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 5px 8px;
+  padding: 6px 8px;
 }
 
 .wt-member-btn {
   width: 100%;
   border: 1px solid transparent;
   border-radius: var(--radius);
-  background: none;
+  background: transparent;
   font: inherit;
-  color: inherit;
+  font-size: 0.86rem;
+  color: var(--text);
   text-align: center;
   padding: 3px 6px;
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .wt-member-btn:hover {
-  background: var(--bg);
-  border-color: var(--line);
+  background: var(--card-bg);
+  border-color: var(--line-strong);
 }
 
 .wt-member-btn:focus-visible {
@@ -121,13 +143,14 @@
 .wt-member-input {
   width: 100%;
   font: inherit;
+  font-size: 0.86rem;
   font-weight: 600;
-  color: inherit;
+  color: var(--text);
   text-align: center;
   padding: 3px 6px;
   border: 1px solid var(--accent);
   border-radius: var(--radius);
-  background: var(--panel);
+  background: var(--input-bg);
   min-width: 0;
 }
 
@@ -145,7 +168,7 @@
   border-radius: 50%;
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: #fffdf9;
   font-size: 1.4rem;
   line-height: 1;
   font-weight: 500;
@@ -153,12 +176,15 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 4px 12px rgba(41, 73, 122, 0.28);
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .wt-member-fab:hover {
-  background: #2459b8;
-  border-color: #2459b8;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(41, 73, 122, 0.34);
 }
 
 .wt-member-fab:focus-visible {
@@ -171,8 +197,9 @@
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--muted);
+  background: var(--panel-primary-axis);
   border-bottom: 1px solid var(--line);
 }
 
@@ -183,6 +210,7 @@
 
 .wt-date.today {
   color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .wt-date.today .wt-dayname {
@@ -194,13 +222,14 @@
   display: grid;
   grid-template-rows: repeat(7, var(--wt-row-h));
   column-gap: 4px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-left: 1px solid var(--line);
 }
 
 .wt-cell {
   border-bottom: 1px solid var(--line);
-  margin: 0 -4px;
+  margin: 0 -5px;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .wt-cell.today {
@@ -208,7 +237,7 @@
 }
 
 .wt.is-dragging .wt-cell {
-  background: #fafcff;
+  background: var(--accent-drop);
 }
 
 .wt.is-dragging .wt-cell.today {
@@ -217,7 +246,7 @@
 
 .wt-cell.over,
 .wt.is-dragging .wt-cell.over {
-  background: #dbe7fb;
+  background: var(--accent-over);
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
@@ -230,7 +259,7 @@
 .wt-card {
   position: relative;
   z-index: 1;
-  margin: 3px 0;
+  margin: 4px 0;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -241,11 +270,13 @@
   font: inherit;
   color: inherit;
   cursor: grab;
-  background: var(--panel);
+  background: var(--card-bg);
   border: 1px solid var(--line-strong);
   border-left: 4px solid var(--dot-waiting);
   border-radius: var(--radius);
-  padding: 4px 7px;
+  box-shadow: var(--shadow-card);
+  padding: 5px 8px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, background-color 0.15s ease;
 }
 
 .wt-card.ready {
@@ -254,36 +285,46 @@
 
 .wt-card.done {
   border-left-color: var(--state-done);
-  opacity: 0.7;
+  background: var(--panel-pool);
+  opacity: 0.76;
 }
 
 .wt-card:hover {
-  border-color: var(--muted);
+  border-color: var(--line-hover);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
+}
+
+.wt-card:active {
+  cursor: grabbing;
+  transform: translateY(0);
 }
 
 .wt-card.selected {
-  box-shadow: 0 0 0 2px var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow-card-hover);
 }
 
 .wt-card:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 /* Colour only for real scheduling problems. Overlaps for one member are allowed
    and get no colour (scheduleIssues.js). */
 .wt-card.has-warning {
-  background: #fff8e5;
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
 }
 
 .wt-card.has-error {
-  background: #fdecec;
-  border-color: #f3c2c2;
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
 }
 
 .wt-card.highlight {
-  box-shadow: 0 0 0 2px var(--highlight);
-  background: #fff8e5;
+  box-shadow: 0 0 0 2px var(--highlight), var(--shadow-card-hover);
+  background: var(--warn-bg);
 }
 
 /* While something is dragged, drops go to the day cells underneath. */
@@ -299,7 +340,7 @@
 
 .wt-card-title {
   font-weight: 600;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   line-height: 1.25;
   overflow: hidden;
   display: -webkit-box;
@@ -321,8 +362,9 @@
 }
 
 .wt-card-meta {
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .wt-continues {
@@ -351,24 +393,24 @@
   align-self: flex-start;
   font-size: 0.7rem;
   font-weight: 600;
-  border-radius: 4px;
-  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
 }
 
 .wt-issue.warning {
-  color: #7a5200;
-  background: #ffeeb8;
+  color: var(--warn-text);
+  background: var(--warn-chip-bg);
 }
 
 .wt-issue.error {
-  color: #9b1c1c;
-  background: #f8d1d1;
+  color: var(--danger-text);
+  background: var(--danger-chip-bg);
 }
 
 .wt-card .wt-gpu-line {
   font-size: 0.7rem;
-  margin: 2px -7px 0;
-  padding: 1px 7px;
+  margin: 2px -8px 0;
+  padding: 1px 8px;
 }
 
 /* Compact (one visible day): title + one status line. */
@@ -387,27 +429,27 @@
 .wt-mark {
   flex: none;
   font-weight: 700;
-  border-radius: 3px;
-  padding: 0 3px;
-  line-height: 1.2;
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 1.25;
 }
 
 .wt-mark.warning {
-  color: #7a5200;
-  background: #ffeeb8;
+  color: var(--warn-text);
+  background: var(--warn-chip-bg);
 }
 
 .wt-mark.error {
-  color: #fff;
-  background: #cf222e;
+  color: #fffdf9;
+  background: var(--dot-done);
 }
 
 .wt-gpu-chip {
   flex: none;
   font-size: 0.65rem;
   font-weight: 600;
-  border-radius: 3px;
-  padding: 0 4px;
+  border-radius: 4px;
+  padding: 0 5px;
   line-height: 1.3;
   color: var(--gpu-booked-text);
   background: var(--gpu-booked-bg);
@@ -434,7 +476,7 @@
 }
 
 .wt-card:hover .wt-handle {
-  background: rgba(47, 111, 222, 0.18);
+  background: rgba(53, 91, 150, 0.16);
 }
 
 .wt.is-resizing,
@@ -473,12 +515,12 @@
   align-items: flex-start;
   gap: 8px;
   margin: 0;
-  font-size: 0.85rem;
-  color: #7a5200;
-  background: #fff1c2;
-  border: 1px solid #f0d58a;
+  font-size: 0.84rem;
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius);
-  padding: 4px 10px;
+  padding: 5px 11px;
 }
 
 .schedule-notice ul {
@@ -492,7 +534,7 @@
 
 /* Owner of an unscheduled card in the Task Pool. */
 .owner-badge {
-  font-size: 0.72rem;
+  font-size: 0.73rem;
   color: var(--muted);
 }
 
@@ -513,18 +555,18 @@
 }
 
 .schedule-issues li {
-  border-radius: var(--radius);
-  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  padding: 5px 9px;
 }
 
 .schedule-issues li.warning {
-  color: #7a5200;
-  background: #fff1c2;
+  color: var(--warn-text);
+  background: var(--warn-bg);
 }
 
 .schedule-issues li.error {
-  color: #9b1c1c;
-  background: #fdecec;
+  color: var(--danger-text);
+  background: var(--danger-bg);
 }
 
 .schedule-form {
@@ -542,9 +584,11 @@
 .schedule-form input,
 .schedule-form select {
   font: inherit;
-  padding: 3px 6px;
+  padding: 4px 8px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
+  background: var(--input-bg);
+  color: var(--text);
   min-width: 0;
 }
 
@@ -555,17 +599,73 @@
 
 
 /* Workload: work hours and 1-5 star difficulty (workload.js). AI estimates are italic purple. */
-.wt-member { display: flex; flex-direction: column; gap: 2px; }
-.wt-member-load { font-size: 0.72rem; font-weight: 400; color: var(--muted); }
-.wt-member-missing { color: #9a4a00; }
-.wt-load-bar { display: flex; height: 5px; border-radius: 3px; background: var(--bg); overflow: hidden; }
-.wt-load-bar i { display: block; height: 100%; }
-.wt-load-bar i.done { background: var(--state-done); }
-.wt-load-bar i.ready { background: var(--state-ready); }
-.wt-load-bar i.waiting { background: var(--dot-waiting); }
-.wt-stars { color: #ba7517; letter-spacing: 0.5px; }
-.wt-work { font-size: 0.75rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wt-work.ai { font-style: italic; color: #6639ba; }
-.wt-work.ai .wt-stars { color: #8a6dc7; }
-.wt-stars-mini { flex: none; font-size: 0.7rem; color: #ba7517; }
-.wt-stars-mini.ai { color: #8a6dc7; font-style: italic; }
+.wt-member-load {
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wt-member-missing {
+  color: var(--gpu-booked-text);
+}
+
+.wt-load-bar {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.wt-load-bar i {
+  display: block;
+  height: 100%;
+}
+
+.wt-load-bar i.done {
+  background: var(--state-done);
+}
+
+.wt-load-bar i.ready {
+  background: var(--state-ready);
+}
+
+.wt-load-bar i.waiting {
+  background: var(--dot-waiting);
+}
+
+.wt-stars {
+  color: var(--star-color);
+  letter-spacing: 0.5px;
+}
+
+.wt-work {
+  font-size: 0.74rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.wt-work.ai {
+  font-style: italic;
+  color: var(--ai-text);
+}
+
+.wt-work.ai .wt-stars {
+  color: var(--star-ai);
+}
+
+.wt-stars-mini {
+  flex: none;
+  font-size: 0.7rem;
+  color: var(--star-color);
+}
+
+.wt-stars-mini.ai {
+  color: var(--star-ai);
+  font-style: italic;
+}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import DetailSection from "./DetailSection.jsx";
 import { DIFFICULTY_LABEL, formatWorkHours, isAiHours, isAiStars, isAiWork, MAX_STARS } from "./workload.js";
 
 /**
@@ -96,9 +97,34 @@ export default function WorkloadSection({ task, onSaveTask, onEstimate }) {
     if (await run(() => onSaveTask(task.id, { workHours, difficulty: stars, confirmWork: true }))) setEditing(false);
   };
 
+  const summaryParts = [];
+  if (task.workHours != null) summaryParts.push(`${isAiHours(task) ? "~" : ""}${formatWorkHours(task.workHours)}`);
+  if (task.difficulty) summaryParts.push("★".repeat(task.difficulty));
+  const summary =
+    est.status === "pending" && !hasValues
+      ? "Estimating…"
+      : summaryParts.length > 0
+        ? summaryParts.join(" · ")
+        : "Not estimated";
+  const summaryTone =
+    est.status === "pending" && !hasValues
+      ? "muted"
+      : hasValues
+        ? ai
+          ? "ai"
+          : "mono"
+        : "muted";
+
   return (
-    <section className="related-section workload-section" aria-label="Workload">
-      <h4>Workload</h4>
+    <DetailSection
+      title="Workload"
+      summary={summary}
+      summaryTone={summaryTone}
+      forceOpen={editing}
+      resetKey={task.id}
+      sectionClass="workload-section"
+      ariaLabel="Workload"
+    >
       {!editing && (
         <>
           {est.status === "pending" && !hasValues && (
@@ -198,6 +224,6 @@ export default function WorkloadSection({ task, onSaveTask, onEstimate }) {
           )}
         </div>
       )}
-    </section>
+    </DetailSection>
   );
 }

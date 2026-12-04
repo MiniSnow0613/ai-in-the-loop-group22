@@ -412,14 +412,6 @@ export default function WeekTimeline({
           <button type="button" className="btn" onClick={() => onWeekChange?.(addDays(start, -DAYS))}>
             ‹ Previous week
           </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={!today || startOfWeek(today) === start}
-            onClick={() => onWeekChange?.(startOfWeek(today))}
-          >
-            This week
-          </button>
           <button type="button" className="btn" onClick={() => onWeekChange?.(addDays(start, DAYS))}>
             Next week ›
           </button>
