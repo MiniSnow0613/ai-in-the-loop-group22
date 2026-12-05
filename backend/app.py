@@ -737,6 +737,10 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         if conn.execute("SELECT COUNT(*) FROM members").fetchone()[0] <= 1:
             return jsonify(error="Keep at least one member."), 409
         conn.execute(
+            "DELETE FROM gpu_bookings WHERE task_id IN (SELECT id FROM tasks WHERE assignee_id = ?)",
+            (member_id,),
+        )
+        conn.execute(
             """UPDATE tasks
                SET assignee_id = NULL, planned_start = NULL, planned_end = NULL, updated_at = ?
                WHERE assignee_id = ?""",
