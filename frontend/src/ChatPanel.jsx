@@ -629,9 +629,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
         <div className="msg system">
           <strong>Plan work with AI</strong>
           <p>
-            Describe the machine learning experiment work coming up. The assistant suggests candidate tasks with their
-            prerequisites. Pick the ones you want, edit them if needed, then add them to the Task Pool
-            and drag the cards onto the Timeline.
+            Describe upcoming work. Review suggested tasks and prerequisites, then add them to the Task Pool.
           </p>
           {providerLabel && (
             <p className="provider-line" data-testid="ai-provider">
@@ -706,7 +704,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
         })}
         {sending && (
           <div className="msg system">
-            Asking {status?.providerName || "the model"}… this can take a little while.
+            Asking {status?.providerName || "the model"}…
           </div>
         )}
       </div>
@@ -731,7 +729,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
           }}
           placeholder={
             configured
-              ? "Describe the upcoming work… (Enter to send, Shift+Enter for a new line)"
+              ? "Describe upcoming work… (Enter to send, Shift+Enter for newline)"
               : status?.keyEnv
                 ? `Set ${status.keyEnv} to enable the assistant`
                 : "The AI assistant is not available"

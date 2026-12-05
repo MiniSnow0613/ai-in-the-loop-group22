@@ -405,8 +405,7 @@ export default function WeekTimeline({
       <div className="wt-head">
         <h2>Timeline</h2>
         <span className="hint">
-          Drop a card on a member and day to schedule it; drag a card's top or bottom edge to change its dates. Changes are
-          checked against prerequisites before saving.
+          Drop a card on a member/day to schedule; drag top/bottom edges to resize. Checked against prerequisites.
         </span>
         <div className="wt-nav">
           <button type="button" className="btn" onClick={() => onWeekChange?.(addDays(start, -DAYS))}>

@@ -162,7 +162,7 @@ export default function WorkloadSection({ task, onSaveTask, onEstimate }) {
           {est.status === "failed" && !hasValues && est.error && (
             <p className="msg-error-inline">AI estimate failed: {est.error}</p>
           )}
-          <p className="muted workload-hint">People's effort only, not GPU time. It doesn't change the planned dates.</p>
+          <p className="muted workload-hint">Effort only (not GPU time or dates).</p>
         </>
       )}
 

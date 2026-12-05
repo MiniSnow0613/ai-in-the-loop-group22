@@ -87,7 +87,7 @@ export default function ManageMembers({ members, tasks, onCreate, onRename, onDe
         </button>
       </div>
       <p className="muted">
-        Click a name to rename it. Deleting a member unassigns their tasks, returns them to the Task Pool, and removes their GPU bookings.
+        Click a name to rename. Deleting unassigns tasks (back to Task Pool) and removes GPU bookings.
       </p>
 
       <div className="member-manage">
@@ -153,28 +153,28 @@ export default function ManageMembers({ members, tasks, onCreate, onRename, onDe
             </div>
           );
         })}
-      </div>
 
-      <form className="member-manage-row add" onSubmit={submitAdd}>
-        <input
-          className="centered-name-input"
-          value={name}
-          maxLength={80}
-          autoFocus
-          placeholder="New member name"
-          aria-label="New member name"
-          onChange={(e) => {
-            setName(e.target.value);
-            setError("");
-          }}
-        />
-        <span />
-        <span className="member-actions">
-          <button type="submit" className="btn primary" disabled={busy}>
-            Add member
-          </button>
-        </span>
-      </form>
+        <form className="member-manage-row add" onSubmit={submitAdd}>
+          <input
+            className="centered-name-input"
+            value={name}
+            maxLength={80}
+            autoFocus
+            placeholder="New member name"
+            aria-label="New member name"
+            onChange={(e) => {
+              setName(e.target.value);
+              setError("");
+            }}
+          />
+          <span />
+          <span className="member-actions">
+            <button type="submit" className="btn primary" disabled={busy}>
+              Add member
+            </button>
+          </span>
+        </form>
+      </div>
 
       {notice && <p className="msg info">{notice}</p>}
       {error && (

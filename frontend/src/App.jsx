@@ -128,7 +128,7 @@ function TaskPool({ tasks, allTasks, dragging, cardProps, onDropTask, onCreateTa
     >
       <div className="panel-head">
         <h2>Task Pool</h2>
-        <span className="hint">Unscheduled · drag a card onto a member and day above to schedule it</span>
+        <span className="hint">Unscheduled · drag a card onto the Timeline to schedule</span>
         <span className="head-spacer" />
         {!adding && (
           <button type="button" className="btn" onClick={() => setAdding(true)}>
