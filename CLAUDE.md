@@ -14,7 +14,8 @@ the Task Pool.
 - Keep the dependency-level calculation (`compute_rows`, the `row` field) for a future dependency graph view, but do not use it to place Timeline cards.
 - Keep estimated human work hours (`work_hours`) separate from GPU hours (`gpu_hours`). Work hours never decide the planned dates, and planned dates never create or move GPU bookings.
 - Keep AI suggestions in preview until the user selects **Add to Task Pool**. Before saving, validate that prerequisite IDs exist and that the proposed dependencies contain no cycles.
-- Keep provider API keys in backend environment variables. Do not expose keys in frontend code, API responses, logs, or committed files.
+- Keep provider API keys on the backend. A key comes from an environment variable or from the **AI settings** dialog, which sends it once to `PUT /api/ai/settings`; the server saves it in `backend/.env` (git-ignored) and applies it without a restart. Only a browser on the server's own machine (`127.0.0.1` / `::1`) may change AI settings. Validate keys with `API_KEY_PATTERN` so they cannot inject other lines into `.env`. Never return a key: `/api/ai/status` only reports `hasKey` per provider. Do not expose keys in frontend code, API responses, error messages, logs, or committed files. Tests must use a temp env file, never the real `backend/.env`.
+- Offer only free models. Providers are OpenRouter, Groq, and Google Gemini (`PROVIDERS` in `backend/ai_suggest.py`). The model list in AI settings comes live from each provider's models endpoint (`list_models()`), filtered to chat models. On OpenRouter only `openrouter/free` and models ending in `:free` are allowed, on save and when read from `.env` (`is_free_model()`), because other OpenRouter models are billed. The picked model is saved as `<PROVIDER>_MODEL`. Each provider's default model is the one tested with the prompt test suite; record prompt test results before changing a default.
 
 ## AI Assistant prompt
 

@@ -86,7 +86,9 @@ Sign in to the [Groq Console API Keys page](https://console.groq.com/keys), crea
 
 ### 6. Start the server with Groq
 
-Run these lines in the repo root, in the PowerShell window that will run the server. The first line asks for the key; the input is hidden, so paste the key and press Enter.
+There are two ways to give the server the key. Both save it in `backend\.env`, so you only do this once.
+
+**Option A: in PowerShell.** Run these lines in the repo root, in the PowerShell window that will run the server. The first line asks for the key; the input is hidden, so paste the key and press Enter.
 
 ```powershell
 $secureKey = Read-Host "Groq API key" -AsSecureString
@@ -98,16 +100,29 @@ $env:PORT = "5001"
 .\backend\.venv\Scripts\python.exe backend\app.py
 ```
 
+**Option B: in the board's AI settings.** Start the server without a key:
+
+```powershell
+$env:BOARD_DB_PATH = "backend\data\board_demo.db"
+$env:PORT = "5001"
+.\backend\.venv\Scripts\python.exe backend\app.py
+```
+
+Then open [http://localhost:5001](http://localhost:5001) on the same computer and select **AI settings** at the top right of the AI Assistant. Pick the provider (**Groq**, **Google Gemini** or **OpenRouter**), paste the key and select **Save**. The **Model** menu then lists the provider's free chat models; keep the one marked `(default)` unless you have a reason to change it. Save again after picking a model. The change applies at once, with no restart.
+
 Keep this window open while you use the board, and press Ctrl+C to stop the server.
 
 About the key:
-- Only the Flask backend reads the key. It is never sent to the browser.
-- On start, `app.py` saves `AI_PROVIDER` and `GROQ_API_KEY` to `backend\.env` (ignored by Git), so later starts find the key without asking again. Delete `backend\.env` to remove the saved key.
-- To start the demo again later in a new window, only the last three lines are needed (`BOARD_DB_PATH`, `PORT` and the start command).
+- Only the Flask backend reads the key. It is never sent to the browser: after saving, AI settings only shows `Key saved`. Pasting a new key replaces the saved one.
+- On start, `app.py` saves `AI_PROVIDER` and the key (for example `GROQ_API_KEY`) to `backend\.env` (ignored by Git), so later starts find the key without asking again. Keys and models picked in AI settings are saved there too. Delete `backend\.env` to remove the saved keys.
+- To start the demo again later in a new window, only the last three lines of Option A are needed (`BOARD_DB_PATH`, `PORT` and the start command).
+- Only the computer that runs the server can change AI settings. Teammates who open the board from another computer (step 9) see the dialog but cannot save.
+- Every model offered is free. On OpenRouter only models ending in `:free` and the `openrouter/free` router can be picked, because other OpenRouter models are billed. Groq and Gemini keys stay free as long as you do not add billing in their consoles; going over the free limits only gives `Rate limited` errors.
+- Gemini keys come from [Google AI Studio](https://aistudio.google.com/apikey). On Gemini's free tier, Google may use prompts to improve its products, so do not type confidential information.
 
 ### 7. Open the board
 
-Open [http://localhost:5001](http://localhost:5001). The **AI Assistant** panel on the right should show `Groq · openai/gpt-oss-20b`. If it shows `no API key`, see Troubleshooting below.
+Open [http://localhost:5001](http://localhost:5001). The **AI Assistant** panel on the right should show `Groq · openai/gpt-oss-20b`. If you picked another provider or model in AI settings, it shows that one instead. If it shows `no API key`, see Troubleshooting below.
 
 ### 8. Try the main features
 
@@ -151,7 +166,7 @@ $env:BOARD_DB_PATH = "backend\data\board_demo.db"
 ```
 
 - `--host 0.0.0.0` makes Flask accept connections from other devices; `--port 5001` sets the port (`$env:PORT` is not used in this mode).
-- This command does not read the key saved in `backend\.env`, so set `GROQ_API_KEY` and `AI_PROVIDER` in the same window, as above. Without them the board still works, but the AI Assistant shows `no API key`.
+- This command does not read the key saved in `backend\.env`, so set `GROQ_API_KEY` and `AI_PROVIDER` in the same window, as above. Without them the board still works, but the AI Assistant shows `no API key`. Instead, you can start without the first four lines and paste the key in **AI settings** from a browser on the host itself, opened at [http://localhost:5001](http://localhost:5001). Teammates' computers cannot change AI settings.
 
 Then:
 1. Connect the host and the teammates' computers to the same network that lets devices reach each other, for example the same Wi-Fi at home or in the lab.
@@ -184,7 +199,9 @@ $env:PYTHONIOENCODING = "utf-8"
 
 ### Troubleshooting
 
-- **`no API key` or `API key missing`**: the server did not get `GROQ_API_KEY`. Stop it with Ctrl+C and run all of step 6 again in the same window.
+- **`no API key` or `API key missing`**: the server did not get `GROQ_API_KEY`. Stop it with Ctrl+C and run all of step 6 Option A again in the same window, or paste the key in **AI settings** on the host (step 6 Option B).
+- **`cannot find the model` (HTTP 404)**: the provider does not offer the picked model to this key, for example because it was retired. Open **AI settings** and pick another model.
+- **Answers are wrong or not in the expected format with another model**: only Groq `openai/gpt-oss-20b` has been checked with the prompt tests (step 10). Other models, including the Gemini and OpenRouter defaults, are not verified. Switch back to Groq `openai/gpt-oss-20b` in AI settings.
 - **`Rate limited` (HTTP 429)**: Groq's free plan allows a limited number of requests per minute. Wait the number of seconds shown, or about a minute, and send again. A prompt test case that fails this way can be re-run alone, for example `run_prompt_cases.py S6`.
 - **`Unexpected answer from the model`** (`The model's answer was not in the expected format`): the model occasionally returns broken JSON. Send the message again.
 - **`Frontend not built`** at http://localhost:5001: run step 3, then restart the server.
