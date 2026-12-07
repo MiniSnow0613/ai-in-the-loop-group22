@@ -80,9 +80,17 @@ export function requestSuggestions(description) {
   return request("/api/suggestions", json("POST", { description }));
 }
 
-/** Save a previewed batch; the server validates dependencies first. */
-export function acceptSuggestions(tasks) {
-  return request("/api/suggestions/accept", json("POST", { tasks }));
+/**
+ * Check a preview as edited: { issues, warnings }. Nothing is saved. `tasks` is
+ * the whole preview and `selected` the ticked ids, the same body as accepting.
+ */
+export function checkSuggestions(tasks, selected, { signal } = {}) {
+  return request("/api/suggestions/check", { ...json("POST", { tasks, selected }), signal });
+}
+
+/** Save the selected tasks of a preview; the server validates dependencies first. */
+export function acceptSuggestions(tasks, selected) {
+  return request("/api/suggestions/accept", json("POST", { tasks, selected }));
 }
 
 // ---------- GPU schedule ----------
