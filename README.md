@@ -165,7 +165,19 @@ If the page does not load on the teammate's computer:
 
 **Security:** the board has no login. Anyone who can reach the host on this network can view and change the board, and use the AI Assistant with the host's key. Use this mode only on a network you trust, never on public Wi-Fi such as a café, and stop the server with Ctrl+C when you are done.
 
-### 10. Run the tests
+### 10. Cloud Hosting (Turso + Render, credit-card-free)
+
+Instead of running Flask on one teammate's laptop over local Wi-Fi, you can host the board at a permanent sharable HTTPS URL using **Turso** (cloud SQLite) and **Render** (Docker Web Service, Free plan):
+
+- **Environment variables on Render**:
+  - `TURSO_DATABASE_URL`: your Turso database URL (`libsql://...` or `https://...`). When omitted locally, the backend falls back to local SQLite (`BOARD_DB_PATH` or `backend/data/board.db`).
+  - `TURSO_AUTH_TOKEN`: your Turso read/write auth token.
+  - `BOARD_PASSCODE`: shared team passcode required to unlock the board (stored as a signed `HttpOnly` cookie for 30 days). Leave unset locally to disable the passcode gate.
+  - `AI_PROVIDER` (`groq`) and `GROQ_API_KEY` (optional): leave `GROQ_API_KEY` unset to run the board & GPU schedule without AI, or add it later in Render's Environment tab to enable the AI Assistant.
+- **Cold starts**: Render's free Web Service spins down after 15 minutes of inactivity and takes ~30–50 seconds to wake on the next visit; the frontend automatically shows a *"Waking up the server…"* screen and retries until ready.
+- **GPU detection**: The *"Detect GPUs on this machine"* button is hidden when the server host has no `nvidia-smi`; add lab GPUs manually in **Manage GPUs**.
+
+### 11. Run the tests
 
 Automated backend tests (no API key or network needed; the AI is replaced by a fake model):
 

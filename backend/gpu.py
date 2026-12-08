@@ -50,10 +50,10 @@ def seed_default_gpu(conn, ts):
         return
     if conn.execute("SELECT 1 FROM gpus").fetchone() is None:
         conn.execute(
-            "INSERT INTO gpus (id, name, memory_gb, active, position) VALUES (?, ?, NULL, 1, 0)",
+            "INSERT OR IGNORE INTO gpus (id, name, memory_gb, active, position) VALUES (?, ?, NULL, 1, 0)",
             DEFAULT_GPU,
         )
-    conn.execute("INSERT INTO meta (key, value) VALUES ('gpus_seeded', ?)", (ts,))
+    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('gpus_seeded', ?)", (ts,))
 
 
 def parse_time(value, field):
@@ -173,7 +173,7 @@ def booked_hours(conn):
     return {tid: round(h, 2) for tid, h in totals.items()}
 
 
-def build_schedule(conn):
+def build_schedule(conn, can_detect_gpus=None):
     upcoming = {
         r["gpu_id"]: r["n"]
         for r in conn.execute(
@@ -194,7 +194,8 @@ def build_schedule(conn):
     bookings = [
         booking_json(r, blocked) for r in conn.execute(BOOKING_SELECT + " ORDER BY b.start_at, b.id")
     ]
-    return {"gpus": gpus, "bookings": bookings}
+    can_detect = (shutil.which("nvidia-smi") is not None) if can_detect_gpus is None else bool(can_detect_gpus)
+    return {"gpus": gpus, "bookings": bookings, "canDetectGpus": can_detect}
 
 
 def find_conflicts(conn, gpu_id, start, end, exclude_id=None):
@@ -270,8 +271,13 @@ def detect_local_gpus():
     return found
 
 
-def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpus):
+def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpus, can_detect=None):
     """GPU list + booking endpoints. Every write returns the fresh schedule."""
+    if can_detect is None:
+        if detector is detect_local_gpus:
+            can_detect = lambda: shutil.which("nvidia-smi") is not None
+        else:
+            can_detect = lambda: True
 
     def handle(fn):
         def wrapper(*args, **kwargs):
@@ -286,11 +292,15 @@ def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpu
 
     def schedule_response(**extra):
         conn = db()
-        return jsonify(schedule=build_schedule(conn), board=build_board(conn), **extra)
+        return jsonify(
+            schedule=build_schedule(conn, can_detect_gpus=can_detect()),
+            board=build_board(conn),
+            **extra,
+        )
 
     @app.get("/api/gpus")
     def get_schedule():
-        return jsonify(build_schedule(db()))
+        return jsonify(build_schedule(db(), can_detect_gpus=can_detect()))
 
     # ---------- GPU list ----------
 

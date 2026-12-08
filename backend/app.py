@@ -13,6 +13,8 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, request, send_from_directory
 
 import ai_suggest
+import auth
+import db as db_mod
 import gpu
 import schedule
 from ai_suggest import AiSuggester, SuggestionError
@@ -155,10 +157,7 @@ def now_iso():
 
 
 def connect(db_path):
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    return db_mod.connect(db_path)
 
 
 def task_columns(conn):
@@ -180,12 +179,13 @@ def migrate_legacy_dependencies(conn):
                WHERE depends_on IS NOT NULL AND depends_on <> id
                  AND depends_on IN (SELECT id FROM tasks)"""
         )
-    conn.execute("INSERT INTO meta (key, value) VALUES ('dependencies_migrated', ?)", (now_iso(),))
+    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('dependencies_migrated', ?)", (now_iso(),))
 
 
 def init_db(db_path):
     """Create/upgrade tables and insert example data exactly once (tracked in meta)."""
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    if not db_mod.is_remote(db_path):
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
@@ -197,20 +197,20 @@ def init_db(db_path):
 
         if conn.execute("SELECT 1 FROM meta WHERE key = 'seeded'").fetchone() is None:
             conn.executemany(
-                "INSERT INTO members (id, name, position) VALUES (?, ?, ?)", SEED_MEMBERS
+                "INSERT OR IGNORE INTO members (id, name, position) VALUES (?, ?, ?)", SEED_MEMBERS
             )
             ts = now_iso()
             conn.executemany(
-                """INSERT INTO tasks
+                """INSERT OR IGNORE INTO tasks
                    (id, title, is_example, assignee_id, status, waiting_text, position, updated_at)
                    VALUES (?, ?, 1, NULL, 'todo', ?, ?, ?)""",
                 [(tid, title, wait, pos, ts) for tid, title, _, wait, pos in SEED_TASKS],
             )
             conn.executemany(
-                "INSERT INTO task_dependencies (task_id, prerequisite_id) VALUES (?, ?)",
+                "INSERT OR IGNORE INTO task_dependencies (task_id, prerequisite_id) VALUES (?, ?)",
                 [(tid, dep) for tid, _, deps, _, _ in SEED_TASKS for dep in deps],
             )
-            conn.execute("INSERT INTO meta (key, value) VALUES ('seeded', ?)", (ts,))
+            conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('seeded', ?)", (ts,))
         # Fill descriptions of example tasks (also for databases created before
         # the column existed); never overwrites a description already stored.
         conn.executemany(
@@ -666,22 +666,25 @@ def run_in_background(job):
 
 
 def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_runner=None,
-               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS):
+               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, passcode=None):
     app = Flask(__name__, static_folder=None)
     # Fill missing AI estimates at start-up (on by default; BOARD_ESTIMATE_BACKLOG=0 turns it
     # off, which the tests do in conftest.py so no test triggers it by accident).
     if estimate_backlog is None:
         estimate_backlog = os.environ.get("BOARD_ESTIMATE_BACKLOG", "1").strip() != "0"
-    app.config["DB_PATH"] = str(db_path or os.environ.get("BOARD_DB_PATH") or DEFAULT_DB_PATH)
+    target = db_mod.resolve_db_target(db_path=db_path, default_path=DEFAULT_DB_PATH)
+    app.config["DB_TARGET"] = target
+    app.config["DB_PATH"] = target.url if db_mod.is_remote(target) else target
     # Tests pass a fake suggester; the real one calls the provider set by AI_PROVIDER.
     app.config["SUGGESTER"] = suggester or AiSuggester()
     # Tests run GPU estimates inline; the server runs them on a background thread.
     app.config["GPU_ESTIMATE_RUNNER"] = gpu_estimate_runner or run_in_background
-    init_db(app.config["DB_PATH"])
+    init_db(app.config["DB_TARGET"])
+    auth.register_auth(app, passcode=passcode)
 
     def db():
         if "db" not in g:
-            g.db = connect(app.config["DB_PATH"])
+            g.db = connect(app.config["DB_TARGET"])
         return g.db
 
     @app.teardown_appcontext
@@ -689,6 +692,10 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         conn = g.pop("db", None)
         if conn is not None:
             conn.close()
+
+    @app.get("/api/health")
+    def health():
+        return jsonify(status="ok", db="turso" if db_mod.is_remote(app.config["DB_TARGET"]) else "sqlite")
 
     @app.get("/api/board")
     def get_board():
@@ -1005,7 +1012,7 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         )
         conn.commit()
         app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_task_estimate(app.config["DB_PATH"], app.config["SUGGESTER"], task_id)
+            lambda: run_task_estimate(app.config["DB_TARGET"], app.config["SUGGESTER"], task_id)
         )
 
     def request_estimate(task_id, parts):
@@ -1140,7 +1147,7 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     # theirs filled in automatically, one by one in the background.
     if estimate_backlog and can_estimate():
         app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_estimate_backlog(app.config["DB_PATH"], app.config["SUGGESTER"], pause=backlog_pause)
+            lambda: run_estimate_backlog(app.config["DB_TARGET"], app.config["SUGGESTER"], pause=backlog_pause)
         )
 
     return app

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createMember, createTask, deleteMember, deleteTask, fetchBoard, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
+import { createMember, createTask, deleteMember, deleteTask, fetchAuthStatus, fetchBoard, logoutPasscode, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
 import ChatPanel from "./ChatPanel.jsx";
 import GpuSchedule from "./GpuSchedule.jsx";
 import ManageMembers from "./ManageMembers.jsx";
 import NewTaskForm from "./NewTaskForm.jsx";
+import PasscodeGate from "./PasscodeGate.jsx";
 import SplitHandle, { loadPanelSizes, savePanelSizes } from "./SplitHandle.jsx";
 import TaskDetail from "./TaskDetail.jsx";
 import WeekTimeline from "./WeekTimeline.jsx";
@@ -17,6 +18,8 @@ const POOL = "__pool__";
 const POLL_MS = 5000;
 const ESTIMATE_POLL_MS = 1500;
 const HIGHLIGHT_MS = 3000;
+const WAKE_HINT_MS = 2500;
+const WAKE_RETRY_MS = 3000;
 
 // Task Pool groups, in display order. "Completed" only shows when it has cards.
 const POOL_GROUPS = [
@@ -177,6 +180,10 @@ function TaskPool({ tasks, allTasks, dragging, cardProps, onDropTask, onCreateTa
 
 export default function App() {
   const [board, setBoard] = useState(null);
+  const [authState, setAuthState] = useState("checking"); // "checking" | "locked" | "unlocked"
+  const [authRequired, setAuthRequired] = useState(false);
+  const [waking, setWaking] = useState(false);
+  const [startupNonce, setStartupNonce] = useState(0);
   // `error`: the last action failed (stays until the next successful action or
   // until dismissed). `loadError`: the board could not be fetched; polling
   // clears only this one, so an action's error is not wiped 5 seconds later.
@@ -206,18 +213,88 @@ export default function App() {
       setBoard(await fetchBoard());
       setLoadError("");
     } catch (err) {
-      setLoadError(`Could not load the board: ${err.message}`);
+      if (err.code === "auth_required") return;
+      setLoadError(
+        err.code === "offline"
+          ? "Server is waking up or temporarily unreachable. Retrying…"
+          : `Could not load the board: ${err.message}`,
+      );
     }
   }, []);
 
   useEffect(() => {
-    load();
+    const onAuthRequired = () => {
+      setAuthRequired(true);
+      setAuthState("locked");
+      setBoard(null);
+      setSelected(null);
+      setLoadError("");
+    };
+    window.addEventListener("board:auth-required", onAuthRequired);
+    return () => window.removeEventListener("board:auth-required", onAuthRequired);
+  }, []);
+
+  useEffect(() => {
+    if (authState !== "checking") return undefined;
+    let cancelled = false;
+    let retryTimer = null;
+    const hintTimer = setTimeout(() => {
+      if (!cancelled) setWaking(true);
+    }, WAKE_HINT_MS);
+
+    const probe = async () => {
+      try {
+        const status = await fetchAuthStatus();
+        if (cancelled) return;
+        setAuthRequired(Boolean(status.required));
+        if (status.required && !status.authenticated) {
+          setWaking(false);
+          setLoadError("");
+          setAuthState("locked");
+          return;
+        }
+        const initialBoard = await fetchBoard();
+        if (cancelled) return;
+        setBoard(initialBoard);
+        setLoadError("");
+        setWaking(false);
+        setAuthState("unlocked");
+      } catch (err) {
+        if (cancelled) return;
+        if (err.code === "auth_required") {
+          setAuthRequired(true);
+          setWaking(false);
+          setLoadError("");
+          setAuthState("locked");
+          return;
+        }
+        if (err.code === "offline") {
+          setWaking(true);
+          setLoadError("");
+          retryTimer = setTimeout(probe, WAKE_RETRY_MS);
+          return;
+        }
+        setWaking(false);
+        setLoadError(`Could not load the board: ${err.message}`);
+      }
+    };
+
+    probe();
+    return () => {
+      cancelled = true;
+      clearTimeout(hintTimer);
+      clearTimeout(retryTimer);
+    };
+  }, [authState, startupNonce]);
+
+  useEffect(() => {
+    if (authState !== "unlocked") return undefined;
     // Light polling so another browser's changes show up even without a refresh.
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") load();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [authState, load]);
 
   // While the AI is estimating a card's GPU need or workload, check back sooner than the normal poll.
   const estimating = Boolean(
@@ -398,9 +475,65 @@ export default function App() {
     locateTask(taskId);
   };
 
-  if (!board) {
+  const handleLock = async () => {
+    try {
+      await logoutPasscode();
+    } catch {
+      // Lock locally even if the logout request fails.
+    }
+    setBoard(null);
+    setSelected(null);
+    setAuthState("locked");
+  };
+
+  if (authState === "locked") {
     return (
-      <main className="loading">{loadError ? <p className="error">{loadError}</p> : <p>Loading…</p>}</main>
+      <PasscodeGate
+        onUnlocked={() => {
+          setWaking(false);
+          setLoadError("");
+          setAuthState("checking");
+          setStartupNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  if (!board) {
+    if (waking) {
+      return (
+        <main className="passcode-gate">
+          <section className="waking-card" role="status" aria-live="polite">
+            <span className="waking-spinner" aria-hidden="true" />
+            <h1>Waking up the server…</h1>
+            <p className="passcode-subtitle">
+              Free cloud hosting spins down after 15 minutes of inactivity and usually wakes in 30–50 seconds.
+              This page will open automatically once it is ready.
+            </p>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setStartupNonce((n) => n + 1)}
+            >
+              Retry now
+            </button>
+          </section>
+        </main>
+      );
+    }
+    return (
+      <main className="loading">
+        {loadError ? (
+          <div className="waking-card">
+            <p className="error">{loadError}</p>
+            <button type="button" className="btn" onClick={() => setStartupNonce((n) => n + 1)}>
+              Retry
+            </button>
+          </div>
+        ) : (
+          <p>Loading…</p>
+        )}
+      </main>
     );
   }
 
@@ -504,6 +637,11 @@ export default function App() {
                 ×
               </button>
             </div>
+          )}
+          {authRequired && (
+            <button type="button" className="btn topbar-lock-btn" onClick={handleLock}>
+              Lock
+            </button>
           )}
         </header>
 
