@@ -26,8 +26,9 @@ The assistant only plans machine learning experiment work (data, training, evalu
 
 - `"no_work"`: a greeting, thanks, or a question about the assistant. The reply is the fixed introduction `OFF_TOPIC_REPLIES`.
 - `"not_ml"`: work that is not a machine learning experiment, including other computer science work such as building a website or finding security vulnerabilities. The reply is the fixed `NOT_ML_REPLIES` (「我只提供模型實驗的服務」 / "I only provide services for model experiments.").
+- `"board_status"`: a question about the tasks already on the board, such as "which tasks are completed?" or "how many tasks have been completed?". The model also returns `"status"` (`"done"`, `"todo"` or `"all"`), and `board_status_reply()` counts and lists those tasks from the database using the fixed templates `BOARD_STATUS_TEXTS`. The model never writes the counts or the list.
 
-The server picks the reply, never the model. The reply is in Traditional Chinese when the message contains Chinese characters, otherwise in English (`reply_language()`). `/api/suggestions` returns it as `reply`, and the AI Assistant shows it as a chat message with no preview. Keep these texts fixed, keep both languages in step, and update them when the tool's features change.
+The server picks the reply, never the model. The reply is in Traditional Chinese when the message contains Chinese characters, otherwise in English (`reply_language()`). `/api/suggestions` returns it as `reply`, and the AI Assistant shows it as a chat message with no preview. Keep these texts and templates fixed, keep both languages in step, and update them when the tool's features change.
 
 ## Verification
 

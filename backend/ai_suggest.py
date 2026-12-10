@@ -12,7 +12,10 @@ Flow:
                   work to plan ("how are you") gets no tasks and a fixed
                   introduction; work that is not a machine learning experiment
                   ("build a website") gets no tasks and the fixed NOT_ML_REPLIES.
-                  Fixed replies are in English or Chinese, like the message.
+                  A question about the board's tasks ("which tasks are completed?")
+                  gets no tasks and an answer the server builds from the database
+                  (board_status_reply). Fixed replies are in English or Chinese,
+                  like the message.
   2. validate_batch(): run again when the user accepts the preview. Checks that
                   every prerequisite exists (in the batch or on the board) and
                   that there are no circular dependencies. app.py then saves the
@@ -93,13 +96,13 @@ OFF_TOPIC_REPLIES = {
         "then retrain the model\", and I'll split it into candidate tasks with their prerequisites "
         "and estimated GPU hours. You review and edit them before anything is added to the Task Pool. "
         "Then drag cards onto the Timeline to give them an owner and dates, and book GPU time in the "
-        "GPU schedule."
+        "GPU schedule. You can also ask me which tasks on the board are completed or not completed yet."
     ),
     "zh": (
         "嗨！我是這個團隊看板的規劃助理，只協助規劃團隊的機器學習模型實驗。請描述接下來要做的工作，"
         "例如「更新資料集，再用新版資料重新訓練模型」，我會把它拆成候選任務，並列出前置任務和預估的 "
         "GPU 時數。你可以先檢查和修改，確認後才會加入 Task Pool。接著把卡片拖到 Timeline 上指定負責人"
-        "和日期，並在 GPU schedule 預約 GPU 時間。"
+        "和日期，並在 GPU schedule 預約 GPU 時間。你也可以問我看板上哪些任務已完成或尚未完成。"
     ),
 }
 
@@ -117,6 +120,38 @@ NOT_ML_REPLY = NOT_ML_REPLIES["en"]
 # What the model puts in "reason" next to an empty task list.
 REASON_NO_WORK = "no_work"
 REASON_NOT_ML = "not_ml"
+REASON_BOARD_STATUS = "board_status"   # a question about the board's tasks, see board_status_reply
+
+# For REASON_BOARD_STATUS the model also says which tasks the question is about. The answer
+# itself is counted from the database by the server, never written by the model.
+STATUS_DONE, STATUS_TODO, STATUS_ALL = "done", "todo", "all"
+MAX_LISTED_TASKS = 30    # titles listed in a board status reply; the count always covers all
+
+# Templates for board_status_reply, in both languages like the other fixed replies.
+BOARD_STATUS_TEXTS = {
+    "en": {
+        "empty": "There are no tasks on the board yet.",
+        STATUS_DONE: "{n} of {total} tasks are completed:",
+        STATUS_TODO: "{n} of {total} tasks are not completed yet:",
+        STATUS_ALL: "The board has {total} tasks: {done} completed, {todo} not completed yet.",
+        "none_" + STATUS_DONE: "No tasks are completed yet (0 of {total}).",
+        "none_" + STATUS_TODO: "All {total} tasks are completed.",
+        "more": "…and {n} more.",
+        "mark_" + STATUS_DONE: " (completed)",
+        "mark_" + STATUS_TODO: " (not completed)",
+    },
+    "zh": {
+        "empty": "看板上目前還沒有任務。",
+        STATUS_DONE: "共 {total} 個任務，已完成 {n} 個：",
+        STATUS_TODO: "共 {total} 個任務，尚未完成 {n} 個：",
+        STATUS_ALL: "看板上共有 {total} 個任務：已完成 {done} 個，尚未完成 {todo} 個。",
+        "none_" + STATUS_DONE: "目前還沒有已完成的任務（共 {total} 個任務）。",
+        "none_" + STATUS_TODO: "{total} 個任務都已完成。",
+        "more": "……還有 {n} 個。",
+        "mark_" + STATUS_DONE: "（已完成）",
+        "mark_" + STATUS_TODO: "（未完成）",
+    },
+}
 
 # CJK ideographs (basic block and extension A). Any of them makes the reply Chinese.
 _HAN = re.compile(r"[㐀-䶿一-鿿]")
@@ -135,6 +170,42 @@ def fixed_reply(reason, text):
     """The fixed reply for an empty task list, in the language of `text`."""
     replies = NOT_ML_REPLIES if reason == REASON_NOT_ML else OFF_TOPIC_REPLIES
     return replies[reply_language(text)]
+
+
+def board_status_reply(status, board_tasks, text):
+    """Answer a question about the board's tasks ("which tasks are completed?").
+
+    status: STATUS_DONE, STATUS_TODO or STATUS_ALL (anything else counts as all).
+    board_tasks: every task on the board (dicts with title and status), in board
+    order. Counted here, not by the model, so the numbers are always right and
+    cover the whole board, not only the tasks sent to the model as context.
+    """
+    texts = BOARD_STATUS_TEXTS[reply_language(text)]
+    tasks = list(board_tasks or [])
+    total = len(tasks)
+    if total == 0:
+        return texts["empty"]
+    done = [t for t in tasks if t.get("status") == STATUS_DONE]
+    todo = [t for t in tasks if t.get("status") != STATUS_DONE]
+    if status == STATUS_DONE:
+        picked = done
+    elif status == STATUS_TODO:
+        picked = todo
+    else:
+        status, picked = STATUS_ALL, tasks
+    if not picked:
+        return texts["none_" + status].format(total=total)
+    head = texts[status].format(n=len(picked), total=total, done=len(done), todo=len(todo))
+
+    def line(t):
+        if status != STATUS_ALL:
+            return f"• {t['title']}"
+        return f"• {t['title']}" + texts["mark_" + (STATUS_DONE if t.get("status") == STATUS_DONE else STATUS_TODO)]
+
+    lines = [line(t) for t in picked[:MAX_LISTED_TASKS]]
+    if len(picked) > MAX_LISTED_TASKS:
+        lines.append(texts["more"].format(n=len(picked) - MAX_LISTED_TASKS))
+    return "\n".join([head, *lines])
 
 # Shared by both prompts so the batch and the single-task estimate judge alike.
 GPU_RULES = """- "gpu": whether the task itself needs GPU compute, and roughly for how long.
@@ -170,7 +241,7 @@ WORK_RULES = """- "work": the human effort for the task, separate from any GPU o
 SYSTEM_PROMPT = f"""You split a research team's upcoming machine learning experiment work into tasks for a shared
 coordination board. You only plan work that is part of a machine learning model experiment.
 
-Reply with JSON only: no prose, no Markdown, no code fences. Use exactly one of these three shapes.
+Reply with JSON only: no prose, no Markdown, no code fences. Use exactly one of these four shapes.
 
 1. The message describes machine learning experiment work. Use this shape:
 {{"tasks": [{{"id": "T1", "title": "...", "description": "...", "prerequisites": ["..."],
@@ -183,7 +254,15 @@ Reply with JSON only: no prose, no Markdown, no code fences. Use exactly one of 
    networks, general programming, or homework unrelated to a model. Do not plan it. Reply exactly:
 {{"tasks": [], "reason": "{REASON_NOT_ML}"}}
 
-3. The message does not describe any work to plan: a greeting, small talk, thanks, a question
+3. The message asks about the tasks already on the board instead of describing new work: which
+   tasks are completed or done, how many tasks have been finished, which tasks are still open, not
+   completed, or left to do, or how many tasks the board has. Do not answer it yourself and do not
+   invent tasks; the board software answers it. Reply exactly, with "status" set to
+   "{STATUS_DONE}" for completed or finished tasks, "{STATUS_TODO}" for tasks not completed yet, or
+   "{STATUS_ALL}" for all tasks:
+{{"tasks": [], "reason": "{REASON_BOARD_STATUS}", "status": "{STATUS_DONE}"}}
+
+4. The message does not describe any work to plan: a greeting, small talk, thanks, a question
    about you, or text with no task in it. Do not invent tasks. Reply exactly:
 {{"tasks": [], "reason": "{REASON_NO_WORK}"}}
 
@@ -558,13 +637,14 @@ def normalize_tasks(items, error=_bad_format):
     return clean
 
 
-def parse_suggestions(content, message=""):
-    """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <fixed text>} when
+def parse_suggestions(content, message="", board_tasks=()):
+    """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <text>} when
     the model returned no tasks.
 
-    The fixed text depends on the model's "reason" (not_ml: NOT_ML_REPLIES, anything
-    else: OFF_TOPIC_REPLIES) and on the language of the user's `message`. Any text
-    the model writes itself is ignored, so the same message always gets the same words.
+    The text depends on the model's "reason" (not_ml: NOT_ML_REPLIES, board_status:
+    board_status_reply counted from `board_tasks`, anything else: OFF_TOPIC_REPLIES)
+    and on the language of the user's `message`. Any text the model writes itself is
+    ignored, so the same message on the same board always gets the same words.
     """
     data = _extract_json(content)
     if isinstance(data, list):  # tolerate a bare list of tasks
@@ -574,6 +654,10 @@ def parse_suggestions(content, message=""):
     if data["tasks"] in (None, []):
         reason = data.get("reason")
         reason = reason.strip().lower() if isinstance(reason, str) else None
+        if reason == REASON_BOARD_STATUS:
+            status = data.get("status")
+            status = status.strip().lower() if isinstance(status, str) else STATUS_ALL
+            return {"tasks": [], "reply": board_status_reply(status, board_tasks, message)}
         return {"tasks": [], "reply": fixed_reply(reason, message)}
     return {"tasks": normalize_tasks(data["tasks"]), "reply": None}
 
@@ -720,8 +804,9 @@ class AiSuggester:
         """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <fixed text>} when
         the message is not machine learning experiment work to plan (see parse_suggestions)."""
         provider, key = self._provider_and_key()
+        existing_tasks = list(existing_tasks)
         content = call_chat(provider, build_messages(description, existing_tasks), key, urlopen=self._urlopen)
-        return parse_suggestions(content, description)
+        return parse_suggestions(content, description, existing_tasks)
 
     def estimate_task(self, title, description):
         """{"gpu": ... or None, "work": ... or None} for one task, from a single call."""

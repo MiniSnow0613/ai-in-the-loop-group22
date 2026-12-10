@@ -10,14 +10,15 @@ Prints each case's expected and observed answer so they can be recorded in
 docs/PROMPT_TESTS.md. Uses the same prompts and parsers as the app:
 - S cases: task suggestions (SYSTEM_PROMPT), including messages that are not work to plan.
 - N cases: SYSTEM_PROMPT with work that is not a machine learning experiment.
+- Q cases: SYSTEM_PROMPT with a question about the board's tasks ("which tasks are completed?").
 - G and W cases: TASK_ESTIMATE_PROMPT, where one call returns both the GPU part
   and the workload part.
 """
 import sys
 import time
 
-from ai_suggest import (NOT_ML_REPLIES, OFF_TOPIC_REPLIES, REASON_NO_WORK, REASON_NOT_ML, AiSuggester,
-                        SuggestionError, fixed_reply)
+from ai_suggest import (NOT_ML_REPLIES, OFF_TOPIC_REPLIES, REASON_NO_WORK, REASON_NOT_ML, STATUS_ALL, STATUS_DONE,
+                        STATUS_TODO, AiSuggester, SuggestionError, board_status_reply, fixed_reply)
 from app import sync_local_env
 
 PAUSE_SECONDS = 5  # between calls, to stay under free-plan per-minute rate limits
@@ -43,6 +44,21 @@ SUGGEST_CASES = [
     ("N6", "寫一個 Android app 讓大家登記值日生", REASON_NOT_ML),
     ("N7", "Train the image classifier, then build a website to show the results.", TASKS),  # only ML tasks
     ("N8", "Write a report comparing the accuracy of our two models.", TASKS),
+]
+
+# Board questions: (case id, user message, expected status). The model only classifies the
+# question; the reply is board_status_reply() counted from Q_BOARD, so it must match exactly.
+Q_BOARD = [
+    {"id": "update-dataset", "title": "Update dataset", "status": "done"},
+    {"id": "train-model", "title": "Train model", "status": "done"},
+    {"id": "evaluate-model", "title": "Evaluate model", "status": "todo"},
+]
+BOARD_QUESTION_CASES = [
+    ("Q1", "tell me what are the completed tasks", STATUS_DONE),
+    ("Q2", "how many tasks have been completed", STATUS_DONE),
+    ("Q3", "目前完成了哪些任務？", STATUS_DONE),
+    ("Q4", "Which tasks are not finished yet?", STATUS_TODO),
+    ("Q5", "看板上總共有幾個任務？", STATUS_ALL),
 ]
 
 REPLY_NAMES = {
@@ -111,6 +127,21 @@ def run_suggest(suggester, cid, message, want):
     print(f"{cid} {message}\n  expected: {expected}\n  observed: {observed}\n  -> {verdict}\n")
 
 
+def run_board_question(suggester, cid, message, status):
+    want_reply = board_status_reply(status, Q_BOARD, message)
+    try:
+        result = suggester.suggest(message, Q_BOARD)
+        tasks = result["tasks"]
+        if tasks:
+            observed = f"{len(tasks)} tasks: " + "; ".join(t["title"] for t in tasks)
+        else:
+            observed = f"no tasks, reply {result['reply']!r}"
+        verdict = "OK" if not tasks and result["reply"] == want_reply else "MISMATCH"
+    except SuggestionError as e:
+        observed, verdict = f"error: {e.message}", "ERROR"
+    print(f"{cid} {message}\n  expected: no tasks, reply {want_reply!r}\n  observed: {observed}\n  -> {verdict}\n")
+
+
 def run_estimate(suggester, cid, title, desc, expected, judge):
     try:
         est = suggester.estimate_task(title, desc)
@@ -134,6 +165,10 @@ def main(selected):
     for cid, message, want in SUGGEST_CASES:
         if wanted(cid):
             run_suggest(suggester, cid, message, want)
+            time.sleep(PAUSE_SECONDS)
+    for cid, message, status in BOARD_QUESTION_CASES:
+        if wanted(cid):
+            run_board_question(suggester, cid, message, status)
             time.sleep(PAUSE_SECONDS)
     for cid, title, desc, needed, hours in GPU_CASES:
         if wanted(cid):

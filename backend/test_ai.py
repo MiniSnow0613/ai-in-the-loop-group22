@@ -377,6 +377,82 @@ def test_scope_reply_ignores_text_the_model_writes(db):
     assert data["reply"] == ai_suggest.NOT_ML_REPLY
 
 
+# ---------- questions about the board's tasks ("which tasks are completed?") ----------
+
+def board_answer(status):
+    return completion(json.dumps({"tasks": [], "reason": "board_status", "status": status}))
+
+
+def test_prompt_asks_the_model_to_classify_board_questions():
+    assert '"reason": "board_status"' in ai_suggest.SYSTEM_PROMPT
+    assert '"status": "done"' in ai_suggest.SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("message", ["tell me what are the completed tasks",
+                                     "how many tasks have been completed"])
+def test_completed_tasks_question_is_answered_from_the_board(db, message):
+    client = real(db, urlopen=fake_urlopen(board_answer("done")))
+    assert client.patch("/api/tasks/example-update-dataset", json={"status": "done"}).status_code == 200
+    before = snapshot(db)
+    data = client.post("/api/suggestions", json={"description": message}).get_json()
+    assert data["tasks"] == [] and data["issues"] == []
+    assert data["reply"] == "1 of 2 tasks are completed:\n• Update dataset"
+    assert data["reply"] != ai_suggest.OFF_TOPIC_REPLY
+    assert snapshot(db) == before
+
+
+def test_completed_tasks_question_in_chinese(db):
+    client = real(db, urlopen=fake_urlopen(board_answer("done")))
+    client.patch("/api/tasks/example-update-dataset", json={"status": "done"})
+    data = client.post("/api/suggestions", json={"description": "目前完成了哪些任務？"}).get_json()
+    assert data["reply"] == "共 2 個任務，已完成 1 個：\n• Update dataset"
+
+
+def test_board_question_ignores_counts_the_model_writes(db):
+    answer = {"tasks": [], "reason": " Board_Status ", "status": "DONE", "reply": "You completed 7 tasks!"}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    data = client.post("/api/suggestions", json={"description": "how many tasks are done?"}).get_json()
+    assert data["reply"] == "No tasks are completed yet (0 of 2)."
+
+
+def board(*statuses):
+    return [{"id": f"t{i}", "title": f"Task {i}", "status": s} for i, s in enumerate(statuses, 1)]
+
+
+def test_board_status_reply_variants():
+    tasks = board("done", "todo", "done")
+    reply = ai_suggest.board_status_reply
+    assert reply("done", tasks, "which are done") == "2 of 3 tasks are completed:\n• Task 1\n• Task 3"
+    assert reply("todo", tasks, "what is left") == "1 of 3 tasks are not completed yet:\n• Task 2"
+    assert reply("all", tasks, "list tasks") == (
+        "The board has 3 tasks: 2 completed, 1 not completed yet.\n"
+        "• Task 1 (completed)\n• Task 2 (not completed)\n• Task 3 (completed)"
+    )
+    assert reply("weird", tasks, "x") == reply("all", tasks, "x")
+    assert reply("todo", board("done"), "left?") == "All 1 tasks are completed."
+    assert reply("done", [], "done?") == "There are no tasks on the board yet."
+    assert reply("done", [], "完成了嗎") == "看板上目前還沒有任務。"
+    assert reply("all", tasks, "有哪些任務") == (
+        "看板上共有 3 個任務：已完成 2 個，尚未完成 1 個。\n"
+        "• Task 1（已完成）\n• Task 2（未完成）\n• Task 3（已完成）"
+    )
+
+
+def test_board_status_reply_counts_every_task_but_lists_at_most_the_limit():
+    tasks = board(*["done"] * (ai_suggest.MAX_LISTED_TASKS + 5))
+    lines = ai_suggest.board_status_reply("done", tasks, "done?").split("\n")
+    assert lines[0] == f"{len(tasks)} of {len(tasks)} tasks are completed:"
+    assert len(lines) == 1 + ai_suggest.MAX_LISTED_TASKS + 1
+    assert lines[-1] == "…and 5 more."
+
+
+def test_board_status_texts_exist_in_both_languages():
+    en, zh = ai_suggest.BOARD_STATUS_TEXTS["en"], ai_suggest.BOARD_STATUS_TEXTS["zh"]
+    assert set(en) == set(zh)
+    assert all(text.replace("…", "").isascii() for text in en.values())
+    assert all(ai_suggest.reply_language(text) == "zh" for text in zh.values())
+
+
 # ---------- fixed replies follow the language of the message ----------
 
 def test_chinese_greeting_gets_the_chinese_introduction(db):
