@@ -51,3 +51,7 @@
 ## 2026-12-10 — Answer questions about completed tasks from the board
 **What:** Questions about the tasks already on the board ("tell me what are the completed tasks", "how many tasks have been completed") no longer get the fixed introduction. The model returns no tasks with `"reason": "board_status"` and a `"status"` (`done`, `todo` or `all`), and the server counts and lists those tasks from the database in the user's language.
 **Why:** The assistant could not answer these questions at all. Counting in the server, not the model, keeps the answer correct for the whole board (the model only sees 50 tasks) and keeps the "server picks the reply" rule.
+
+## 2026-12-11 — Board questions can be about one member
+**What:** A board question about one member ("which tasks has Alice completed?", 「Alice 還有哪些任務沒完成？」) now answers only for that member's tasks. The model adds `"assignee"` to the `board_status` answer, the task context sent to the model has an assignee column, and the server matches the name to the board (ignoring case) and counts that member's tasks with fixed templates. An unknown name gets "No tasks on the board are assigned to that member."
+**Why:** Raised in the review of PR #43: before this, such a question listed every completed task on the board. The name in the reply comes from the board, not from the model, so the "server picks the reply" rule still holds.

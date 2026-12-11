@@ -49,9 +49,9 @@ SUGGEST_CASES = [
 # Board questions: (case id, user message, expected status). The model only classifies the
 # question; the reply is board_status_reply() counted from Q_BOARD, so it must match exactly.
 Q_BOARD = [
-    {"id": "update-dataset", "title": "Update dataset", "status": "done"},
-    {"id": "train-model", "title": "Train model", "status": "done"},
-    {"id": "evaluate-model", "title": "Evaluate model", "status": "todo"},
+    {"id": "update-dataset", "title": "Update dataset", "status": "done", "assignee": "Alice"},
+    {"id": "train-model", "title": "Train model", "status": "done", "assignee": "Bob"},
+    {"id": "evaluate-model", "title": "Evaluate model", "status": "todo", "assignee": "Alice"},
 ]
 BOARD_QUESTION_CASES = [
     ("Q1", "tell me what are the completed tasks", STATUS_DONE),
@@ -59,6 +59,10 @@ BOARD_QUESTION_CASES = [
     ("Q3", "目前完成了哪些任務？", STATUS_DONE),
     ("Q4", "Which tasks are not finished yet?", STATUS_TODO),
     ("Q5", "看板上總共有幾個任務？", STATUS_ALL),
+    # Questions about one member: the fourth item is the expected assignee.
+    ("Q6", "Which tasks has Alice completed?", STATUS_DONE, "Alice"),
+    ("Q7", "Alice 還有哪些任務沒完成？", STATUS_TODO, "Alice"),
+    ("Q8", "bob 負責哪些任務？", STATUS_ALL, "Bob"),
 ]
 
 REPLY_NAMES = {
@@ -127,8 +131,8 @@ def run_suggest(suggester, cid, message, want):
     print(f"{cid} {message}\n  expected: {expected}\n  observed: {observed}\n  -> {verdict}\n")
 
 
-def run_board_question(suggester, cid, message, status):
-    want_reply = board_status_reply(status, Q_BOARD, message)
+def run_board_question(suggester, cid, message, status, assignee=None):
+    want_reply = board_status_reply(status, Q_BOARD, message, assignee)
     try:
         result = suggester.suggest(message, Q_BOARD)
         tasks = result["tasks"]
@@ -166,9 +170,9 @@ def main(selected):
         if wanted(cid):
             run_suggest(suggester, cid, message, want)
             time.sleep(PAUSE_SECONDS)
-    for cid, message, status in BOARD_QUESTION_CASES:
+    for cid, message, *want in BOARD_QUESTION_CASES:
         if wanted(cid):
-            run_board_question(suggester, cid, message, status)
+            run_board_question(suggester, cid, message, *want)
             time.sleep(PAUSE_SECONDS)
     for cid, title, desc, needed, hours in GPU_CASES:
         if wanted(cid):

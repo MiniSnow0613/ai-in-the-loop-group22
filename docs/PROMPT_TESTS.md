@@ -21,7 +21,7 @@ For Q cases the script checks that the reply is exactly the expected board answe
 | Messages that are not work to plan | S1–S7 | 7 OK |
 | Non-ML work (known limitation) | S8 | Tasks returned, as expected for the limitation |
 | Task splitting and prerequisites | T1–T6 | 4 pass, 2 partial |
-| Questions about the board's tasks (2026-12-10) | Q1–Q5 | 5 OK |
+| Questions about the board's tasks (2026-12-11) | Q1–Q8 | 8 OK |
 | Adding tasks to an existing board | C1–C2 | 1 pass, 1 partial (duplicates) |
 | GPU estimate | G1–G7 | "Needed" right in all 7; 2 hours outside the expected range (G1, G5); 1 reason in the wrong language (G6) |
 | Workload estimate | W1–W6 | 5 OK, 1 difficulty too low |
@@ -69,7 +69,7 @@ History:
 
 Added because "tell me what are the completed tasks" and "how many tasks have been completed" got the fixed introduction (they were treated as `no_work`), so the assistant could not say what was done. For a question about the tasks already on the board the model now answers `{"tasks": [], "reason": "board_status", "status": "done" | "todo" | "all"}`. The model only classifies the question; `board_status_reply()` in `backend/ai_suggest.py` counts and lists the tasks from the database (the whole board, not only the 50 tasks sent as context), in English or Chinese like the other fixed replies. A case passes when no tasks are returned and the reply is exactly the expected text.
 
-The board for these cases (`Q_BOARD` in `backend/run_prompt_cases.py`): Update dataset (done), Train model (done), Evaluate model (todo).
+The board for these cases (`Q_BOARD` in `backend/run_prompt_cases.py`): Update dataset (done, Alice), Train model (done, Bob), Evaluate model (todo, Alice). Q6–Q8 ask about one member: the model also returns `"assignee"`, and the server answers only for that member's tasks.
 
 | Case | User message | Expected | Observed | Date · model |
 |---|---|---|---|---|
@@ -78,9 +78,13 @@ The board for these cases (`Q_BOARD` in `backend/run_prompt_cases.py`): Update d
 | Q3 | 目前完成了哪些任務？ | no tasks; reply 「共 3 個任務，已完成 2 個：」 + Update dataset, Train model | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
 | Q4 | Which tasks are not finished yet? | no tasks; reply "1 of 3 tasks are not completed yet:" + Evaluate model | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
 | Q5 | 看板上總共有幾個任務？ | no tasks; reply 「看板上共有 3 個任務：已完成 2 個，尚未完成 1 個。」 + all 3 titles with their status | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
+| Q6 | Which tasks has Alice completed? | no tasks; reply "Alice has completed 1 of 2 tasks:" + Update dataset | same as expected. **Pass** | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q7 | Alice 還有哪些任務沒完成？ | no tasks; reply 「Alice 共有 2 個任務，尚未完成 1 個：」 + Evaluate model | same as expected. **Pass** | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q8 | bob 負責哪些任務？ | no tasks; reply 「Bob 共有 1 個任務：已完成 1 個，尚未完成 0 個。」 + Train model（已完成） | same as expected. **Pass** (after the prompt fix below) | 2026-12-11 · Groq openai/gpt-oss-20b |
 
 History:
 - 2026-12-10, branch `fix/aware-of-completed`: first run, all 5 OK. Before this change Q1 and Q2 got the fixed introduction (reported by a user). S1–S7 and N1–N2 re-run on the same day with the four-shape prompt: all OK, so greetings and "What can you do?" still get the introduction and work still gets tasks.
+- 2026-12-11, PR #43 review: added `"assignee"` and cases Q6–Q8. First run: Q1–Q7 OK; Q8 「bob 負責哪些任務？」 returned `"status": "done"` instead of `"all"`, so it listed only completed tasks. The prompt now says a question about which tasks someone has or is responsible for, without asking about completion, uses `"all"`. Re-run Q1–Q8: all 8 OK. Q8 also shows the name is matched ignoring case ("bob" → Bob).
 
 ## GPU estimate (the `gpu` part of `TASK_ESTIMATE_PROMPT` and of `SYSTEM_PROMPT`)
 

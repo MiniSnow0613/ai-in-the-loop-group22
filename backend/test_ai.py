@@ -446,6 +446,42 @@ def test_board_status_reply_counts_every_task_but_lists_at_most_the_limit():
     assert lines[-1] == "…and 5 more."
 
 
+def test_board_status_reply_for_one_member():
+    tasks = board("done", "todo", "done", "todo")
+    for t, who in zip(tasks, ["Alice", "Alice", "Bob", None]):
+        t["assignee"] = who
+    reply = ai_suggest.board_status_reply
+    assert reply("done", tasks, "what did alice finish", " alice ") == (
+        "Alice has completed 1 of 2 tasks:\n• Task 1")
+    assert reply("todo", tasks, "what is left for Alice", "Alice") == (
+        "Alice has 1 of 2 tasks not completed yet:\n• Task 2")
+    assert reply("all", tasks, "Bob 有哪些任務", "Bob") == (
+        "Bob 共有 1 個任務：已完成 1 個，尚未完成 0 個。\n• Task 3（已完成）")
+    assert reply("todo", tasks, "Bob 還剩什麼", "Bob") == "Bob 的 1 個任務都已完成。"
+    assert reply("done", tasks, "what did Carol finish", "Carol") == (
+        "No tasks on the board are assigned to that member.")
+    # No assignee, or an empty one, still answers for the whole board.
+    assert reply("done", tasks, "done?", "") == reply("done", tasks, "done?")
+
+
+def test_member_question_is_answered_from_the_board(db):
+    answer = {"tasks": [], "reason": "board_status", "status": "done", "assignee": "member a"}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    client.patch("/api/tasks/example-update-dataset", json={"status": "done", "assigneeId": "member-a"})
+    data = client.post("/api/suggestions", json={"description": "Member A 完成了哪些任務？"}).get_json()
+    assert data["tasks"] == []
+    assert data["reply"] == "Member A 共有 1 個任務，已完成 1 個：\n• Update dataset"
+
+
+def test_board_context_sent_to_the_model_names_the_assignee():
+    messages = ai_suggest.build_messages("x", [
+        {"id": "t1", "title": "Train", "status": "todo", "assignee": "Alice"},
+        {"id": "t2", "title": "Eval", "status": "done", "assignee": None},
+    ])
+    assert "t1 | Train | todo | Alice\nt2 | Eval | done | -" in messages[1]["content"]
+    assert '"assignee": "Alice"' in ai_suggest.SYSTEM_PROMPT
+
+
 def test_board_status_texts_exist_in_both_languages():
     en, zh = ai_suggest.BOARD_STATUS_TEXTS["en"], ai_suggest.BOARD_STATUS_TEXTS["zh"]
     assert set(en) == set(zh)

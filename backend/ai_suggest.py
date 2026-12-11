@@ -139,6 +139,12 @@ BOARD_STATUS_TEXTS = {
         "more": "…and {n} more.",
         "mark_" + STATUS_DONE: " (completed)",
         "mark_" + STATUS_TODO: " (not completed)",
+        "member_" + STATUS_DONE: "{name} has completed {n} of {total} tasks:",
+        "member_" + STATUS_TODO: "{name} has {n} of {total} tasks not completed yet:",
+        "member_" + STATUS_ALL: "{name} has {total} tasks: {done} completed, {todo} not completed yet.",
+        "member_none_" + STATUS_DONE: "{name} has not completed any tasks yet (0 of {total}).",
+        "member_none_" + STATUS_TODO: "{name} has completed all {total} tasks.",
+        "no_member": "No tasks on the board are assigned to that member.",
     },
     "zh": {
         "empty": "看板上目前還沒有任務。",
@@ -150,6 +156,12 @@ BOARD_STATUS_TEXTS = {
         "more": "……還有 {n} 個。",
         "mark_" + STATUS_DONE: "（已完成）",
         "mark_" + STATUS_TODO: "（未完成）",
+        "member_" + STATUS_DONE: "{name} 共有 {total} 個任務，已完成 {n} 個：",
+        "member_" + STATUS_TODO: "{name} 共有 {total} 個任務，尚未完成 {n} 個：",
+        "member_" + STATUS_ALL: "{name} 共有 {total} 個任務：已完成 {done} 個，尚未完成 {todo} 個。",
+        "member_none_" + STATUS_DONE: "{name} 還沒有完成任何任務（共 {total} 個任務）。",
+        "member_none_" + STATUS_TODO: "{name} 的 {total} 個任務都已完成。",
+        "no_member": "看板上沒有指派給這位成員的任務。",
     },
 }
 
@@ -172,19 +184,33 @@ def fixed_reply(reason, text):
     return replies[reply_language(text)]
 
 
-def board_status_reply(status, board_tasks, text):
+def _same_name(a, b):
+    return isinstance(a, str) and isinstance(b, str) and a.strip().casefold() == b.strip().casefold()
+
+
+def board_status_reply(status, board_tasks, text, assignee=None):
     """Answer a question about the board's tasks ("which tasks are completed?").
 
     status: STATUS_DONE, STATUS_TODO or STATUS_ALL (anything else counts as all).
-    board_tasks: every task on the board (dicts with title and status), in board
-    order. Counted here, not by the model, so the numbers are always right and
-    cover the whole board, not only the tasks sent to the model as context.
+    board_tasks: every task on the board (dicts with title, status and assignee,
+    the member's name or None), in board order. Counted here, not by the model, so
+    the numbers are always right and cover the whole board, not only the tasks
+    sent to the model as context.
+    assignee: a member name when the question is about one member's tasks
+    ("which tasks has Alice completed?"). Matched to the board's names ignoring
+    case; the reply shows the board's spelling, never the model's text.
     """
     texts = BOARD_STATUS_TEXTS[reply_language(text)]
     tasks = list(board_tasks or [])
-    total = len(tasks)
-    if total == 0:
+    if not tasks:
         return texts["empty"]
+    prefix, name = "", None
+    if isinstance(assignee, str) and assignee.strip():
+        name = next((t["assignee"] for t in tasks if _same_name(t.get("assignee"), assignee)), None)
+        if name is None:
+            return texts["no_member"]
+        prefix, tasks = "member_", [t for t in tasks if t.get("assignee") == name]
+    total = len(tasks)
     done = [t for t in tasks if t.get("status") == STATUS_DONE]
     todo = [t for t in tasks if t.get("status") != STATUS_DONE]
     if status == STATUS_DONE:
@@ -194,8 +220,8 @@ def board_status_reply(status, board_tasks, text):
     else:
         status, picked = STATUS_ALL, tasks
     if not picked:
-        return texts["none_" + status].format(total=total)
-    head = texts[status].format(n=len(picked), total=total, done=len(done), todo=len(todo))
+        return texts[prefix + "none_" + status].format(total=total, name=name)
+    head = texts[prefix + status].format(n=len(picked), total=total, done=len(done), todo=len(todo), name=name)
 
     def line(t):
         if status != STATUS_ALL:
@@ -259,8 +285,12 @@ Reply with JSON only: no prose, no Markdown, no code fences. Use exactly one of 
    completed, or left to do, or how many tasks the board has. Do not answer it yourself and do not
    invent tasks; the board software answers it. Reply exactly, with "status" set to
    "{STATUS_DONE}" for completed or finished tasks, "{STATUS_TODO}" for tasks not completed yet, or
-   "{STATUS_ALL}" for all tasks:
+   "{STATUS_ALL}" for all tasks, including a question about which tasks someone has or is responsible
+   for that does not ask whether they are completed:
 {{"tasks": [], "reason": "{REASON_BOARD_STATUS}", "status": "{STATUS_DONE}"}}
+   If the question is about one team member's tasks ("which tasks has Alice completed?"), also add
+   "assignee" with that member's name, spelled as in the assignee column of the board task list:
+{{"tasks": [], "reason": "{REASON_BOARD_STATUS}", "status": "{STATUS_DONE}", "assignee": "Alice"}}
 
 4. The message does not describe any work to plan: a greeting, small talk, thanks, a question
    about you, or text with no task in it. Do not invent tasks. Reply exactly:
@@ -325,11 +355,14 @@ class SuggestionError(Exception):
 # ---------- prompt ----------
 
 def build_messages(description, existing_tasks):
-    """existing_tasks: iterable of dicts with id, title, status."""
-    lines = [f"{t['id']} | {t['title']} | {t['status']}" for t in list(existing_tasks)[:MAX_CONTEXT_TASKS]]
+    """existing_tasks: iterable of dicts with id, title, status and optionally assignee."""
+    lines = [
+        f"{t['id']} | {t['title']} | {t['status']} | {t.get('assignee') or '-'}"
+        for t in list(existing_tasks)[:MAX_CONTEXT_TASKS]
+    ]
     board = "\n".join(lines) if lines else "(none)"
     user = (
-        "Existing board tasks (id | title | status):\n"
+        "Existing board tasks (id | title | status | assignee):\n"
         f"{board}\n\n"
         "Work description:\n"
         f"{description}"
@@ -657,7 +690,9 @@ def parse_suggestions(content, message="", board_tasks=()):
         if reason == REASON_BOARD_STATUS:
             status = data.get("status")
             status = status.strip().lower() if isinstance(status, str) else STATUS_ALL
-            return {"tasks": [], "reply": board_status_reply(status, board_tasks, message)}
+            assignee = data.get("assignee")
+            reply = board_status_reply(status, board_tasks, message, assignee)
+            return {"tasks": [], "reply": reply}
         return {"tasks": [], "reply": fixed_reply(reason, message)}
     return {"tasks": normalize_tasks(data["tasks"]), "reply": None}
 
