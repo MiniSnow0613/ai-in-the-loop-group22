@@ -53,6 +53,7 @@ Q_BOARD = [
     {"id": "train-model", "title": "Train model", "status": "done", "assignee": "Bob"},
     {"id": "evaluate-model", "title": "Evaluate model", "status": "todo", "assignee": "Alice"},
 ]
+Q_MEMBERS = ["Alice", "Bob", "Carol"]  # Carol is a member with no tasks
 BOARD_QUESTION_CASES = [
     ("Q1", "tell me what are the completed tasks", STATUS_DONE),
     ("Q2", "how many tasks have been completed", STATUS_DONE),
@@ -63,6 +64,12 @@ BOARD_QUESTION_CASES = [
     ("Q6", "Which tasks has Alice completed?", STATUS_DONE, "Alice"),
     ("Q7", "Alice 還有哪些任務沒完成？", STATUS_TODO, "Alice"),
     ("Q8", "bob 負責哪些任務？", STATUS_ALL, "Bob"),
+    # PR #43 revision: wordings that got the introduction on the demo board, a member with
+    # no tasks, and a name that is not a member (e.g. the old name after a rename).
+    ("Q9", "Alice 完成了幾個工作", STATUS_DONE, "Alice"),
+    ("Q10", "Bob 完成了些工作", STATUS_DONE, "Bob"),
+    ("Q11", "Which tasks has Carol completed?", STATUS_DONE, "Carol"),
+    ("Q12", "Member A 完成了哪些工作", STATUS_DONE, "Member A"),
 ]
 
 REPLY_NAMES = {
@@ -132,9 +139,9 @@ def run_suggest(suggester, cid, message, want):
 
 
 def run_board_question(suggester, cid, message, status, assignee=None):
-    want_reply = board_status_reply(status, Q_BOARD, message, assignee)
+    want_reply = board_status_reply(status, Q_BOARD, message, assignee, Q_MEMBERS)
     try:
-        result = suggester.suggest(message, Q_BOARD)
+        result = suggester.suggest(message, Q_BOARD, Q_MEMBERS)
         tasks = result["tasks"]
         if tasks:
             observed = f"{len(tasks)} tasks: " + "; ".join(t["title"] for t in tasks)

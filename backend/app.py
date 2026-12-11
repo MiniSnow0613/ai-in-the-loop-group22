@@ -1066,8 +1066,9 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
                    ORDER BY t.position, t.id"""
             )
         ]
+        members = [r["name"] for r in db().execute("SELECT name FROM members ORDER BY position, id")]
         try:
-            result = app.config["SUGGESTER"].suggest(description, board_tasks)
+            result = app.config["SUGGESTER"].suggest(description, board_tasks, members)
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
         tasks = result["tasks"]

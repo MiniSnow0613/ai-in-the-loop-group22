@@ -144,7 +144,9 @@ BOARD_STATUS_TEXTS = {
         "member_" + STATUS_ALL: "{name} has {total} tasks: {done} completed, {todo} not completed yet.",
         "member_none_" + STATUS_DONE: "{name} has not completed any tasks yet (0 of {total}).",
         "member_none_" + STATUS_TODO: "{name} has completed all {total} tasks.",
-        "no_member": "No tasks on the board are assigned to that member.",
+        "member_no_tasks": "{name} has no tasks assigned yet.",
+        "no_member": "I couldn't find that member on the board. Current members: {names}.",
+        "no_members": "There are no team members on the board yet.",
     },
     "zh": {
         "empty": "看板上目前還沒有任務。",
@@ -161,7 +163,9 @@ BOARD_STATUS_TEXTS = {
         "member_" + STATUS_ALL: "{name} 共有 {total} 個任務：已完成 {done} 個，尚未完成 {todo} 個。",
         "member_none_" + STATUS_DONE: "{name} 還沒有完成任何任務（共 {total} 個任務）。",
         "member_none_" + STATUS_TODO: "{name} 的 {total} 個任務都已完成。",
-        "no_member": "看板上沒有指派給這位成員的任務。",
+        "member_no_tasks": "{name} 目前沒有被指派任務。",
+        "no_member": "看板上找不到這位成員。目前的成員有：{names}。",
+        "no_members": "看板上目前還沒有成員。",
     },
 }
 
@@ -188,7 +192,40 @@ def _same_name(a, b):
     return isinstance(a, str) and isinstance(b, str) and a.strip().casefold() == b.strip().casefold()
 
 
-def board_status_reply(status, board_tasks, text, assignee=None):
+def members_of(board_tasks):
+    """Member names that appear as an assignee, in board order (used when no member list is given)."""
+    names = []
+    for t in board_tasks or []:
+        name = t.get("assignee")
+        if isinstance(name, str) and name.strip() and name not in names:
+            names.append(name)
+    return names
+
+
+def find_member_in_text(text, members):
+    """The member whose name appears in the user's message, or None.
+
+    Ignores case. The longest name wins, so "Member AB" is not read as "Member A".
+    A name that starts or ends with a letter or digit must not run into another
+    letter or digit ("Al" does not match "Alice"); Chinese text needs no spaces
+    ("Vicky完成了哪些" matches Vicky). Done by the server so the member never
+    depends on the model copying the name.
+    """
+    if not isinstance(text, str):
+        return None
+    folded = text.casefold()
+    for name in sorted((m for m in members if isinstance(m, str) and m.strip()), key=len, reverse=True):
+        key = re.escape(name.strip().casefold())
+        if re.match(r"[A-Za-z0-9]", name.strip()[0]):
+            key = r"(?<![A-Za-z0-9])" + key
+        if re.match(r"[A-Za-z0-9]", name.strip()[-1]):
+            key += r"(?![A-Za-z0-9])"
+        if re.search(key, folded):
+            return name
+    return None
+
+
+def board_status_reply(status, board_tasks, text, assignee=None, members=None):
     """Answer a question about the board's tasks ("which tasks are completed?").
 
     status: STATUS_DONE, STATUS_TODO or STATUS_ALL (anything else counts as all).
@@ -196,20 +233,36 @@ def board_status_reply(status, board_tasks, text, assignee=None):
     the member's name or None), in board order. Counted here, not by the model, so
     the numbers are always right and cover the whole board, not only the tasks
     sent to the model as context.
-    assignee: a member name when the question is about one member's tasks
-    ("which tasks has Alice completed?"). Matched to the board's names ignoring
-    case; the reply shows the board's spelling, never the model's text.
+    assignee: the person the model says the question is about, if any.
+    members: every member name on the board (the members table), in board order.
+    When None, the names that appear as an assignee are used.
+
+    Which member the question is about is decided here, from the user's message only:
+    1. a member name found in the message (find_member_in_text);
+    2. else, if the model gave an assignee, the question is about a person who is not
+       a member (an old name after a rename, a typo): say so and list the members.
+       The model's name is never used to pick a member, because it sometimes swaps
+       an unknown name for a similar member ("Member A" -> "Alice") and the reply
+       would then answer for the wrong person;
+    3. else the question is about the whole board.
+    The reply shows the board's spelling of the name, never the model's text.
     """
-    texts = BOARD_STATUS_TEXTS[reply_language(text)]
+    lang = reply_language(text)
+    texts = BOARD_STATUS_TEXTS[lang]
     tasks = list(board_tasks or [])
-    if not tasks:
+    members = members_of(tasks) if members is None else [m for m in members if isinstance(m, str) and m.strip()]
+    name = find_member_in_text(text, members)
+    if name is None and isinstance(assignee, str) and assignee.strip():
+        if not members:
+            return texts["no_members"]
+        return texts["no_member"].format(names=("、" if lang == "zh" else ", ").join(members))
+    prefix = ""
+    if name is not None:
+        prefix, tasks = "member_", [t for t in tasks if _same_name(t.get("assignee"), name)]
+        if not tasks:
+            return texts["member_no_tasks"].format(name=name)
+    elif not tasks:
         return texts["empty"]
-    prefix, name = "", None
-    if isinstance(assignee, str) and assignee.strip():
-        name = next((t["assignee"] for t in tasks if _same_name(t.get("assignee"), assignee)), None)
-        if name is None:
-            return texts["no_member"]
-        prefix, tasks = "member_", [t for t in tasks if t.get("assignee") == name]
     total = len(tasks)
     done = [t for t in tasks if t.get("status") == STATUS_DONE]
     todo = [t for t in tasks if t.get("status") != STATUS_DONE]
@@ -282,14 +335,19 @@ Reply with JSON only: no prose, no Markdown, no code fences. Use exactly one of 
 
 3. The message asks about the tasks already on the board instead of describing new work: which
    tasks are completed or done, how many tasks have been finished, which tasks are still open, not
-   completed, or left to do, or how many tasks the board has. Do not answer it yourself and do not
-   invent tasks; the board software answers it. Reply exactly, with "status" set to
+   completed, or left to do, or how many tasks the board has, for the whole team or for one person.
+   Examples: "which tasks are done?", "how many tasks has Alice finished?", 「哪些工作已經完成了」,
+   「Alice 完成了幾個工作」, 「Bob 做完了哪些」, 「還剩哪些沒做」. Use this shape even when the question
+   is short, informal, or has typos (「Alice 完成了些工作」); never answer such a question with
+   shape 4. Do not answer it yourself and do not invent tasks; the board software answers it.
+   Reply exactly, with "status" set to
    "{STATUS_DONE}" for completed or finished tasks, "{STATUS_TODO}" for tasks not completed yet, or
    "{STATUS_ALL}" for all tasks, including a question about which tasks someone has or is responsible
    for that does not ask whether they are completed:
 {{"tasks": [], "reason": "{REASON_BOARD_STATUS}", "status": "{STATUS_DONE}"}}
-   If the question is about one team member's tasks ("which tasks has Alice completed?"), also add
-   "assignee" with that member's name, spelled as in the assignee column of the board task list:
+   If the question is about one person's tasks ("which tasks has Alice completed?"), also add
+   "assignee" with that person's name exactly as written in the message. Never replace it with a
+   similar name from the team member list; the board software matches the name itself:
 {{"tasks": [], "reason": "{REASON_BOARD_STATUS}", "status": "{STATUS_DONE}", "assignee": "Alice"}}
 
 4. The message does not describe any work to plan: a greeting, small talk, thanks, a question
@@ -354,14 +412,18 @@ class SuggestionError(Exception):
 
 # ---------- prompt ----------
 
-def build_messages(description, existing_tasks):
-    """existing_tasks: iterable of dicts with id, title, status and optionally assignee."""
+def build_messages(description, existing_tasks, members=None):
+    """existing_tasks: iterable of dicts with id, title, status and optionally assignee.
+    members: every member name on the board; when None, the assignees of the tasks."""
+    existing_tasks = list(existing_tasks)
+    members = members_of(existing_tasks) if members is None else list(members)
     lines = [
         f"{t['id']} | {t['title']} | {t['status']} | {t.get('assignee') or '-'}"
-        for t in list(existing_tasks)[:MAX_CONTEXT_TASKS]
+        for t in existing_tasks[:MAX_CONTEXT_TASKS]
     ]
     board = "\n".join(lines) if lines else "(none)"
     user = (
+        f"Team members: {', '.join(members) if members else '(none)'}\n\n"
         "Existing board tasks (id | title | status | assignee):\n"
         f"{board}\n\n"
         "Work description:\n"
@@ -670,7 +732,7 @@ def normalize_tasks(items, error=_bad_format):
     return clean
 
 
-def parse_suggestions(content, message="", board_tasks=()):
+def parse_suggestions(content, message="", board_tasks=(), members=None):
     """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <text>} when
     the model returned no tasks.
 
@@ -691,7 +753,7 @@ def parse_suggestions(content, message="", board_tasks=()):
             status = data.get("status")
             status = status.strip().lower() if isinstance(status, str) else STATUS_ALL
             assignee = data.get("assignee")
-            reply = board_status_reply(status, board_tasks, message, assignee)
+            reply = board_status_reply(status, board_tasks, message, assignee, members)
             return {"tasks": [], "reply": reply}
         return {"tasks": [], "reply": fixed_reply(reason, message)}
     return {"tasks": normalize_tasks(data["tasks"]), "reply": None}
@@ -835,13 +897,13 @@ class AiSuggester:
             )
         return provider, key
 
-    def suggest(self, description, existing_tasks):
+    def suggest(self, description, existing_tasks, members=None):
         """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <fixed text>} when
         the message is not machine learning experiment work to plan (see parse_suggestions)."""
         provider, key = self._provider_and_key()
         existing_tasks = list(existing_tasks)
-        content = call_chat(provider, build_messages(description, existing_tasks), key, urlopen=self._urlopen)
-        return parse_suggestions(content, description, existing_tasks)
+        content = call_chat(provider, build_messages(description, existing_tasks, members), key, urlopen=self._urlopen)
+        return parse_suggestions(content, description, existing_tasks, members)
 
     def estimate_task(self, title, description):
         """{"gpu": ... or None, "work": ... or None} for one task, from a single call."""
