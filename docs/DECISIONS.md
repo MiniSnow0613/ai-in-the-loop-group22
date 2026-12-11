@@ -48,6 +48,14 @@
 **What:** The AI Assistant only plans machine learning experiment work. For other work, even computer science work such as designing a website or finding security vulnerabilities, the model returns no tasks with `"reason": "not_ml"` and the server shows the fixed reply 「我只提供模型實驗的服務」 / "I only provide services for model experiments." Every fixed reply now has an English and a Traditional Chinese version; the server picks Chinese when the message contains Chinese characters.
 **Why:** Follows the 2026-11-22 decision to scope the tool down to ML experiments (issue #24: non-ML work still created tasks). Choosing the language in the server keeps the reply the same every time for the same message.
 
+## 2026-12-07 — AI settings dialog, key saved in backend/.env
+**What:** An AI settings dialog lets the host pick the provider and model and paste an API key, which is saved in `backend/.env` and never sent back to the browser.
+**Why:** No need to set environment variables by hand, and the key stays out of Git and the browser. Only the host can change it, so others on the network cannot replace the key.
+
+## 2026-12-07 — Free models only; add Google Gemini
+**What:** Add Google Gemini as a provider. The Model menu lists only free chat models (on OpenRouter, only `:free` models).
+**Why:** The OpenRouter free router often gave wrong answers, and other OpenRouter models are billed.
+
 ## 2026-12-10 — Answer questions about completed tasks from the board
 **What:** Questions about the tasks already on the board ("tell me what are the completed tasks", "how many tasks have been completed") no longer get the fixed introduction. The model returns no tasks with `"reason": "board_status"` and a `"status"` (`done`, `todo` or `all`), and the server counts and lists those tasks from the database in the user's language.
 **Why:** The assistant could not answer these questions at all. Counting in the server, not the model, keeps the answer correct for the whole board (the model only sees 50 tasks) and keeps the "server picks the reply" rule.
@@ -60,3 +68,8 @@
 **What:** For a board question about one member, the server finds the member's name in the user's message (ignoring case, longest name first) and uses only that. The model gets the team member list, and its `"assignee"` only signals that the question is about a person. A member with no tasks gets "{name} has no tasks assigned yet."; a name that is not a member (an old name after a rename, a typo) gets "I couldn't find that member on the board. Current members: …". The prompt also has Chinese and per-member examples so such questions are not answered with the introduction.
 **Why:** Testing PR #43 on the demo board after renaming members showed three problems: the model sometimes left out the name, so the whole board was answered as if it were that member's; some questions got the introduction; and in prompt case Q12 the model swapped an unknown name ("Member A") for a real member ("Alice"), so the reply answered for the wrong person. Reading the name from the message makes the member deterministic and keeps the "server picks the reply" rule.
 **Alternative rejected:** Trusting the model's `"assignee"` when it matches a member: it handles typos and nicknames, but it can silently answer for the wrong person.
+
+## 2026-12-11 — AI settings is the only way to set the key
+**What:** The server reads the AI provider, model and keys only from `backend/.env`, which the AI settings dialog writes. Environment variables such as `GROQ_API_KEY` and `AI_PROVIDER` are no longer read, and `create_app()` loads `.env`, so `flask run` (LAN mode) uses the saved settings too.
+**Why:** With two sources, a variable left in the PowerShell window overwrote the provider and key saved in AI settings on every restart, and `flask run` did not read `.env` at all. One source means what the user saved is what the server uses.
+**Alternatives considered:** Keep both and let `.env` win. Rejected: users still could not tell which value was in use, and the README had to explain two setups.

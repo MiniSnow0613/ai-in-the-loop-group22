@@ -304,6 +304,27 @@ def load_schedule_tasks(conn):
     return schedule_tasks(rows, load_prerequisites(conn, {r["id"] for r in rows}))
 
 
+def prerequisite_link_blocks(by_id, prereqs, dependents):
+    """{task id: {candidate id: reason}}: which tasks can't be added as a prerequisite.
+
+    The Dependency Graph looks these up while dragging, for instant feedback
+    without its own copy of the rules. Candidates that may be linked are left
+    out. Uses prerequisites_rule, the same check as saving.
+    """
+    blocks = {}
+    for tid, row in by_id.items():
+        downstream = downstream_of(dependents, tid)
+        blocks[tid] = {}
+        for cid, cand in by_id.items():
+            if cid in prereqs[tid]:
+                blocks[tid][cid] = f"“{row['title']}” already depends on “{cand['title']}”."
+                continue
+            problem = prerequisites_rule(by_id, downstream, tid, [cid], row["status"])
+            if problem:
+                blocks[tid][cid] = problem[0]
+    return blocks
+
+
 def build_board(conn):
     members = [dict(r) for r in conn.execute("SELECT id, name FROM members ORDER BY position")]
     names = {m["id"]: m["name"] for m in members}
@@ -318,6 +339,7 @@ def build_board(conn):
     # the Timeline itself is placed by planned dates.
     timeline_rows = compute_rows(prereqs)
     schedule_issues = schedule.board_issues(schedule_tasks(rows, prereqs))
+    link_blocks = prerequisite_link_blocks(by_id, prereqs, dependents)
     gpu_bookings = gpu.task_bookings(conn)
     booked_hours = gpu.booked_hours(conn)
 
@@ -353,6 +375,8 @@ def build_board(conn):
                 "status": r["status"],
                 "prerequisites": [ref(p) for p in prereqs[r["id"]]],
                 "dependents": [ref(d) for d in dependents[r["id"]]],
+                # {task id: reason} for every task that can't be added as a prerequisite.
+                "linkBlocks": link_blocks[r["id"]],
                 "pendingCount": len(pending),
                 "blocked": bool(pending),
                 "stateText": state_text(r, pending, names),
@@ -489,24 +513,39 @@ def insert_tasks(conn, tasks, id_map):
     )
 
 
-def prerequisite_problem(conn, task_id, prereqs, status):
-    """(message, http status) if `prereqs` can't be the prerequisites of `task_id`, else None."""
-    by_id = {r["id"]: r for r in conn.execute("SELECT id, title, status FROM tasks")}
-    missing = [p for p in prereqs if p not in by_id]
-    if missing:
-        return f"Unknown prerequisite: {', '.join(missing)}.", 422
-    if task_id in prereqs:
-        return "A task cannot depend on itself.", 422
-    # Tasks that (directly or indirectly) depend on task_id can't become its prerequisites.
-    dependents = {}
-    for r in conn.execute("SELECT task_id, prerequisite_id FROM task_dependencies"):
-        dependents.setdefault(r["prerequisite_id"], []).append(r["task_id"])
+def downstream_of(dependents, task_id):
+    """Every task that (directly or indirectly) depends on task_id. dependents: {id: [ids]}."""
     downstream, stack = set(), [task_id]
     while stack:
         for d in dependents.get(stack.pop(), []):
             if d not in downstream:
                 downstream.add(d)
                 stack.append(d)
+    return downstream
+
+
+def prerequisite_problem(conn, task_id, prereqs, status):
+    """(message, http status) if `prereqs` can't be the prerequisites of `task_id`, else None."""
+    by_id = {r["id"]: r for r in conn.execute("SELECT id, title, status FROM tasks")}
+    dependents = {}
+    for r in conn.execute("SELECT task_id, prerequisite_id FROM task_dependencies"):
+        dependents.setdefault(r["prerequisite_id"], []).append(r["task_id"])
+    return prerequisites_rule(by_id, downstream_of(dependents, task_id), task_id, prereqs, status)
+
+
+def prerequisites_rule(by_id, downstream, task_id, prereqs, status):
+    """The dependency rules for one task's prerequisite list, without the database.
+
+    by_id: {id: row with title and status}; downstream: downstream_of(task_id).
+    Used when saving (prerequisite_problem) and for the Dependency Graph's
+    linkBlocks, so the graph refuses exactly what saving would refuse.
+    """
+    missing = [p for p in prereqs if p not in by_id]
+    if missing:
+        return f"Unknown prerequisite: {', '.join(missing)}.", 422
+    if task_id in prereqs:
+        return "A task cannot depend on itself.", 422
+    # Tasks that (directly or indirectly) depend on task_id can't become its prerequisites.
     loops = [p for p in prereqs if p in downstream]
     if loops:
         return f"Circular dependency: {titles([by_id[p] for p in loops])} already depends on this task.", 422
@@ -665,16 +704,24 @@ def run_in_background(job):
     threading.Thread(target=job, daemon=True).start()
 
 
+LOCAL_ADDRESSES = {"127.0.0.1", "::1"}
+MODELS_CACHE_SECONDS = 600
+ENV_FILE_LOCK = threading.Lock()
+
+
 def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_runner=None,
-               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS):
+               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None):
     app = Flask(__name__, static_folder=None)
+    # Where the AI settings dialog saves the provider and keys (tests pass a temp file).
+    app.config["ENV_PATH"] = str(env_path or LOCAL_ENV_PATH)
     # Fill missing AI estimates at start-up (on by default; BOARD_ESTIMATE_BACKLOG=0 turns it
     # off, which the tests do in conftest.py so no test triggers it by accident).
     if estimate_backlog is None:
         estimate_backlog = os.environ.get("BOARD_ESTIMATE_BACKLOG", "1").strip() != "0"
     app.config["DB_PATH"] = str(db_path or os.environ.get("BOARD_DB_PATH") or DEFAULT_DB_PATH)
-    # Tests pass a fake suggester; the real one calls the provider set by AI_PROVIDER.
-    app.config["SUGGESTER"] = suggester or AiSuggester()
+    # Tests pass a fake suggester. The real one uses the provider, model and key saved
+    # in backend/.env by the AI settings dialog; shell environment variables are not read.
+    app.config["SUGGESTER"] = suggester or AiSuggester(environ=load_local_env(app.config["ENV_PATH"]))
     # Tests run GPU estimates inline; the server runs them on a background thread.
     app.config["GPU_ESTIMATE_RUNNER"] = gpu_estimate_runner or run_in_background
     init_db(app.config["DB_PATH"])
@@ -736,6 +783,10 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             abort(404, description="Member not found.")
         if conn.execute("SELECT COUNT(*) FROM members").fetchone()[0] <= 1:
             return jsonify(error="Keep at least one member."), 409
+        conn.execute(
+            "DELETE FROM gpu_bookings WHERE task_id IN (SELECT id FROM tasks WHERE assignee_id = ?)",
+            (member_id,),
+        )
         conn.execute(
             """UPDATE tasks
                SET assignee_id = NULL, planned_start = NULL, planned_end = NULL, updated_at = ?
@@ -1017,7 +1068,7 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         if not status.get("configured"):
             key_env = status.get("keyEnv") or "the API key"
             return (
-                jsonify(error=f"The AI assistant has no API key. Set {key_env} and restart the server.",
+                jsonify(error=f"The AI assistant has no API key. Add {key_env} in AI settings.",
                         code="missing_key"),
                 503,
             )
@@ -1040,10 +1091,77 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
 
     # ---------- AI task suggestions (OpenRouter or Groq, see AI_PROVIDER) ----------
 
+    def is_local_request():
+        return request.remote_addr in LOCAL_ADDRESSES
+
     @app.get("/api/ai/status")
     def ai_status():
-        """Provider, model and whether its key is set. Never returns the key."""
-        return jsonify(app.config["SUGGESTER"].status())
+        """Provider, model and whether its key is set. Never returns the key.
+        canEdit: this browser runs on the server's machine, so it may change AI settings."""
+        status = dict(app.config["SUGGESTER"].status())
+        status["canEdit"] = is_local_request() and hasattr(app.config["SUGGESTER"], "apply_settings")
+        return jsonify(status)
+
+    @app.put("/api/ai/settings")
+    def update_ai_settings():
+        """Body {"provider": "groq", "model": "...", "apiKey": "..."}; an empty apiKey keeps
+        the saved key and an empty model keeps the saved model.
+        Saves to backend/.env and applies at once. Only from the server's own machine,
+        so teammates on the LAN cannot replace the host's key."""
+        if not is_local_request():
+            return (
+                jsonify(error="AI settings can only be changed on the computer that runs the server.",
+                        code="local_only"),
+                403,
+            )
+        suggester = app.config["SUGGESTER"]
+        if not hasattr(suggester, "apply_settings"):
+            return jsonify(error="AI settings are not available.", code="unavailable"), 503
+        body = request.get_json(silent=True) or {}
+        try:
+            updates = ai_suggest.settings_updates(body.get("provider"), body.get("apiKey"), body.get("model"))
+        except SuggestionError as e:
+            return jsonify(e.to_json()), e.http_status
+        with ENV_FILE_LOCK:
+            try:
+                save_local_env(updates, app.config["ENV_PATH"])
+            except OSError:
+                # Do not echo the exception: keep file details and the key out of the reply.
+                return jsonify(error="Could not save the AI settings file.", code="save_failed"), 500
+            suggester.apply_settings(updates)
+        if any(k.endswith("_API_KEY") for k in updates):
+            models_cache.clear()  # a new key may see other models
+        status = dict(suggester.status())
+        status["canEdit"] = True
+        return jsonify(status)
+
+    # Model lists change slowly; keep each one for a few minutes so opening the
+    # dialog does not spend the free tier's request quota.
+    models_cache = {}
+
+    @app.get("/api/ai/models")
+    def ai_models():
+        """?provider=groq -> {"models": [{"id", "name"}]}: free chat models the saved key
+        may use, from the provider's own list. Same machine only, like the settings."""
+        if not is_local_request():
+            return (
+                jsonify(error="AI settings can only be changed on the computer that runs the server.",
+                        code="local_only"),
+                403,
+            )
+        suggester = app.config["SUGGESTER"]
+        if not hasattr(suggester, "models"):
+            return jsonify(error="AI settings are not available.", code="unavailable"), 503
+        provider_key = (request.args.get("provider") or "").strip().lower()
+        cached = models_cache.get(provider_key)
+        if cached and time.monotonic() - cached[0] < MODELS_CACHE_SECONDS:
+            return jsonify(models=cached[1])
+        try:
+            models = suggester.models(provider_key)
+        except SuggestionError as e:
+            return jsonify(e.to_json()), e.http_status
+        models_cache[provider_key] = (time.monotonic(), models)
+        return jsonify(models=models)
 
     @app.post("/api/suggestions")
     def suggest_tasks():
@@ -1082,22 +1200,46 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             reply=result.get("reply"),
         )
 
-    @app.post("/api/suggestions/accept")
-    def accept_suggestions():
-        """Validate the previewed batch and save tasks + dependencies together."""
+    def invalid_batch(reason):
+        return SuggestionError("invalid_batch", f"The task list is invalid: {reason}.", 400)
+
+    @app.post("/api/suggestions/check")
+    def check_suggestions():
+        """Check a preview while it is edited: {tasks, selected} -> {issues, warnings}.
+
+        Read-only. The same rules run again when the batch is accepted, so the
+        browser shows exactly what saving would say.
+        """
         body = request.get_json(silent=True) or {}
-
-        def invalid(reason):
-            return SuggestionError("invalid_batch", f"The task list is invalid: {reason}.", 400)
-
         try:
-            tasks = ai_suggest.normalize_tasks(body.get("tasks"), error=invalid)
+            result = ai_suggest.select_batch(
+                body.get("tasks"), body.get("selected"), existing_titles(), error=invalid_batch
+            )
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
+        return jsonify(issues=result["issues"], warnings=result["warnings"])
 
+    @app.post("/api/suggestions/accept")
+    def accept_suggestions():
+        """Validate the previewed batch and save tasks + dependencies together.
+
+        Body: {tasks, selected}: the whole preview and the ticked ids (checked
+        like /api/suggestions/check), or just {tasks}: exactly the tasks to save.
+        """
+        body = request.get_json(silent=True) or {}
         conn = db()
         titles_by_id = existing_titles()
-        problems = ai_suggest.validate_batch(tasks, titles_by_id)
+        try:
+            if "selected" in body:
+                result = ai_suggest.select_batch(body.get("tasks"), body["selected"], titles_by_id, error=invalid_batch)
+                tasks, problems = result["tasks"], result["issues"]
+                if not tasks:
+                    raise invalid_batch("select at least one task")
+            else:
+                tasks = ai_suggest.normalize_tasks(body.get("tasks"), error=invalid_batch)
+                problems = ai_suggest.validate_batch(tasks, titles_by_id)
+        except SuggestionError as e:
+            return jsonify(e.to_json()), e.http_status
         if problems:
             return (
                 jsonify(
@@ -1149,11 +1291,13 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
 
 
 LOCAL_ENV_PATH = BASE_DIR / ".env"
-SAVED_ENV_KEYS = ("AI_PROVIDER", "GROQ_API_KEY", "OPENROUTER_API_KEY")
+SAVED_ENV_KEYS = ("AI_PROVIDER",) + tuple(
+    name for p in ai_suggest.PROVIDERS.values() for name in (p.key_env, p.model_env) if name
+)
 
 
-def sync_local_env(env_path=LOCAL_ENV_PATH, environ=os.environ):
-    """Load saved AI settings from backend/.env, and persist any newly provided ones."""
+def read_env_file(env_path):
+    """KEY=value pairs from an env file ({} when it does not exist)."""
     path = Path(env_path)
     stored = {}
     if path.is_file():
@@ -1166,24 +1310,37 @@ def sync_local_env(env_path=LOCAL_ENV_PATH, environ=os.environ):
             val = val.strip().strip('"').strip("'")
             if key:
                 stored[key] = val
+    return stored
 
-    updated = dict(stored)
-    for key in SAVED_ENV_KEYS:
-        current = (environ.get(key) or "").strip()
-        if current:
-            updated[key] = current
 
-    if updated != stored:
-        lines = [f"{k}={v}" for k, v in updated.items()]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+def write_env_file(env_path, values):
+    """Replace the env file in one step, so a crash never leaves half a file."""
+    path = Path(env_path)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+    os.replace(tmp, path)
 
-    for key, val in updated.items():
-        if val and not (environ.get(key) or "").strip():
-            environ[key] = val
+
+def save_local_env(updates, env_path=LOCAL_ENV_PATH):
+    """Merge updates (from the AI settings dialog) into backend/.env, keeping other values."""
+    stored = read_env_file(env_path)
+    merged = {**stored, **updates}
+    if merged != stored:
+        write_env_file(env_path, merged)
+
+
+def load_local_env(env_path=LOCAL_ENV_PATH):
+    """The AI settings saved in backend/.env by the AI settings dialog.
+
+    backend/.env is the only source of the provider, model and keys: shell
+    environment variables such as GROQ_API_KEY are not read, so a value left in
+    a PowerShell window can never override what was saved in AI settings. Every
+    way of starting the server (python backend/app.py, flask run) reads it."""
+    stored = read_env_file(env_path)
+    return {k: v for k, v in stored.items() if k in SAVED_ENV_KEYS and v}
 
 
 if __name__ == "__main__":
-    sync_local_env()
     port = int(os.environ.get("PORT", "5000"))
     create_app().run(host="127.0.0.1", port=port, debug=False)
 

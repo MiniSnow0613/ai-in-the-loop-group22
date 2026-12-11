@@ -107,6 +107,15 @@ def test_delete_member_unassigns_and_unschedules_tasks(tmp_path):
             "endAt": "2026-11-16T12:00",
         },
     ).status_code == 200
+    assert client.post(
+        "/api/gpu-bookings",
+        json={
+            "gpuId": gpu_id,
+            "taskId": "example-train-model",
+            "startAt": "2026-11-18T10:00",
+            "endAt": "2026-11-18T12:00",
+        },
+    ).status_code == 200
 
     resp = client.delete("/api/members/member-a")
     assert resp.status_code == 200, resp.get_json()
@@ -118,9 +127,13 @@ def test_delete_member_unassigns_and_unschedules_tasks(tmp_path):
     assert update["plannedStart"] is None
     assert update["plannedEnd"] is None
     assert update["scheduled"] is False
-    # Work hours, prerequisites, and GPU booking are preserved.
+    # Work hours are preserved; GPU bookings for the deleted member's tasks are removed.
     assert update["workHours"] == 6
-    assert update["gpuBooking"] is not None
+    assert update["gpuBooking"] is None
+    assert update["bookedGpuHours"] == 0
+
+    bookings = client.get("/api/gpus").get_json()["bookings"]
+    assert [b["taskId"] for b in bookings] == ["example-train-model"]
 
     train = task(board, "example-train-model")
     assert train["prerequisites"][0]["id"] == "example-update-dataset"

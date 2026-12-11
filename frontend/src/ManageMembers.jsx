@@ -87,7 +87,7 @@ export default function ManageMembers({ members, tasks, onCreate, onRename, onDe
         </button>
       </div>
       <p className="muted">
-        Click a name to rename it. Deleting a member unassigns their tasks and returns them to the Task Pool.
+        Click a name to rename. Deleting unassigns tasks (back to Task Pool) and removes GPU bookings.
       </p>
 
       <div className="member-manage">
@@ -140,7 +140,7 @@ export default function ManageMembers({ members, tasks, onCreate, onRename, onDe
                   onClick={() => {
                     const extra =
                       count > 0
-                        ? ` ${count} assigned ${count === 1 ? "task" : "tasks"} will be unassigned and moved back to the Task Pool.`
+                        ? ` ${count} assigned ${count === 1 ? "task" : "tasks"} will be unassigned, moved back to the Task Pool, and have any GPU bookings removed.`
                         : "";
                     if (window.confirm(`Delete ${m.name}?${extra}`)) {
                       run(() => onDelete(m.id), `${m.name} deleted.`);
@@ -153,28 +153,28 @@ export default function ManageMembers({ members, tasks, onCreate, onRename, onDe
             </div>
           );
         })}
-      </div>
 
-      <form className="member-manage-row add" onSubmit={submitAdd}>
-        <input
-          className="centered-name-input"
-          value={name}
-          maxLength={80}
-          autoFocus
-          placeholder="New member name"
-          aria-label="New member name"
-          onChange={(e) => {
-            setName(e.target.value);
-            setError("");
-          }}
-        />
-        <span />
-        <span className="member-actions">
-          <button type="submit" className="btn primary" disabled={busy}>
-            Add member
-          </button>
-        </span>
-      </form>
+        <form className="member-manage-row add" onSubmit={submitAdd}>
+          <input
+            className="centered-name-input"
+            value={name}
+            maxLength={80}
+            autoFocus
+            placeholder="New member name"
+            aria-label="New member name"
+            onChange={(e) => {
+              setName(e.target.value);
+              setError("");
+            }}
+          />
+          <span />
+          <span className="member-actions">
+            <button type="submit" className="btn primary" disabled={busy}>
+              Add member
+            </button>
+          </span>
+        </form>
+      </div>
 
       {notice && <p className="msg info">{notice}</p>}
       {error && (

@@ -420,3 +420,46 @@ def test_delete_task_removes_its_gpu_booking(tmp_path):
     assert resp.status_code == 200, resp.get_json()
     assert client.delete("/api/tasks/example-update-dataset").status_code == 200
     assert client.get("/api/gpus").get_json()["bookings"] == []
+
+
+# ---------- linkBlocks: the Dependency Graph's lookup of the save rules ----------
+
+def link_board(tmp_path):
+    """update -> train -> evaluate, plus a completed task with no prerequisites."""
+    client = make_client(tmp_path)
+    ev = client.post("/api/tasks", json={"title": "Evaluate", "prerequisites": ["example-train-model"]})
+    done = client.post("/api/tasks", json={"title": "Finished"})
+    ev_id, done_id = ev.get_json()["createdId"], done.get_json()["createdId"]
+    assert patch(client, done_id, status="done").status_code == 200
+    return client, ev_id, done_id
+
+
+def test_link_blocks_list_what_saving_would_refuse(tmp_path):
+    client, ev_id, done_id = link_board(tmp_path)
+    board = client.get("/api/board").get_json()
+    blocks = {t["id"]: t["linkBlocks"] for t in board["tasks"]}
+    update, train = "example-update-dataset", "example-train-model"
+
+    assert set(blocks[ev_id]) == {ev_id, train}  # update is a shortcut, done task is fine
+    assert "itself" in blocks[ev_id][ev_id]
+    assert "already depends" in blocks[ev_id][train]
+    assert set(blocks[update]) == {update, train, ev_id}
+    assert "Circular dependency" in blocks[update][ev_id]
+    assert set(blocks[done_id]) == {done_id, update, train, ev_id}
+    assert "completed" in blocks[done_id][update]
+
+    # Every refusal except "already linked" is exactly what PATCH rejects.
+    for t in board["tasks"]:
+        for cand, reason in blocks[t["id"]].items():
+            if "already depends" in reason:
+                continue
+            prereqs = [p["id"] for p in t["prerequisites"]] + [cand]
+            resp = patch(client, t["id"], prerequisites=prereqs)
+            assert resp.status_code in (409, 422)
+            assert resp.get_json()["error"] == reason
+
+
+def test_link_blocks_leave_out_allowed_links(tmp_path):
+    client, ev_id, done_id = link_board(tmp_path)
+    resp = patch(client, ev_id, prerequisites=["example-train-model", "example-update-dataset", done_id])
+    assert resp.status_code == 200
