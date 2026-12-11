@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { acceptSuggestions, checkSuggestions, fetchAiStatus, requestSuggestions } from "./api.js";
+import AiSettings from "./AiSettings.jsx";
 import PrereqPicker from "./PrereqPicker.jsx";
 import { starText } from "./workload.js";
 import { StarPicker } from "./WorkloadSection.jsx";
@@ -492,7 +493,7 @@ function SuggestionMessage({ msg, boardTasks, onAccept, onDiscard, onUpdate }) {
 
 /**
  * AI assistant sidebar. The user describes upcoming work; Flask asks the
- * provider chosen by AI_PROVIDER (OpenRouter or Groq) for candidate tasks. The
+ * provider picked in AI settings (OpenRouter or Groq) for candidate tasks. The
  * user can pick, edit and add tasks in the preview; only the selected ones are
  * added to the Task Pool, after the user confirms. Errors stay in this panel so
  * the board keeps working.
@@ -504,6 +505,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const nextId = useRef(1);
   const logRef = useRef(null);
 
@@ -612,19 +614,36 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
     <aside className="panel chat" aria-label="AI assistant">
       <div className="panel-head">
         <h2>AI Assistant</h2>
-        <span className={`status ${pill.kind}`} data-testid="ai-status" title="AI provider and model (set by AI_PROVIDER)">
+        <span className={`status ${pill.kind}`} data-testid="ai-status" title="AI provider and model">
           <i className="dot" aria-hidden="true" />
           {pill.text}
         </span>
+        <button
+          type="button"
+          className="btn ai-settings-btn"
+          aria-haspopup="dialog"
+          disabled={!status || Boolean(status.fetchError)}
+          onClick={() => setSettingsOpen(true)}
+        >
+          AI settings
+        </button>
       </div>
+      {settingsOpen && (
+        <AiSettings
+          status={status}
+          onSaved={(next) => {
+            setStatus(next);
+            push({ role: "info", text: `AI settings saved. Using ${next.providerName} · ${next.model}.` });
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       <div className="chat-messages" role="log" aria-live="polite" ref={logRef}>
         <div className="msg system">
           <strong>Plan work with AI</strong>
           <p>
-            Describe the machine learning experiment work coming up. The assistant suggests candidate tasks with their
-            prerequisites. Pick the ones you want, edit them if needed, then add them to the Task Pool
-            and drag the cards onto the Timeline.
+            Describe upcoming work. Review suggested tasks and prerequisites, then add them to the Task Pool.
           </p>
           {providerLabel && (
             <p className="provider-line" data-testid="ai-provider">
@@ -636,9 +655,11 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
           <div className="msg error" role="alert">
             <strong>API key missing</strong>
             <p>
-              The assistant is set to use {status.providerName}. Set <code>{status.keyEnv}</code> in
-              the PowerShell window that starts Flask, then restart the server. The Timeline and Task
-              Pool keep working without it.
+              The assistant is set to use {status.providerName}.{" "}
+              {status.canEdit
+                ? "Open AI settings and paste the API key."
+                : "Ask the person running the server to add the API key in AI settings."}{" "}
+              The Timeline and Task Pool keep working without it.
             </p>
           </div>
         )}
@@ -699,7 +720,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
         })}
         {sending && (
           <div className="msg system">
-            Asking {status?.providerName || "the model"}… this can take a little while.
+            Asking {status?.providerName || "the model"}…
           </div>
         )}
       </div>
@@ -724,9 +745,9 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
           }}
           placeholder={
             configured
-              ? "Describe the upcoming work… (Enter to send, Shift+Enter for a new line)"
+              ? "Describe upcoming work… (Enter to send, Shift+Enter for newline)"
               : status?.keyEnv
-                ? `Set ${status.keyEnv} to enable the assistant`
+                ? "Add an API key in AI settings to enable the assistant"
                 : "The AI assistant is not available"
           }
           disabled={!configured || sending}

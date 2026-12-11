@@ -220,17 +220,17 @@ function TaskProgress({ task, startAt, endAt, excludeHours = 0 }) {
   if (task.gpuHours == null) {
     return (
       <p className="muted">
-        This booking {formatHours(thisOne)}. The task's total GPU time is unknown
-        {booked > 0 ? `; ${formatHours(booked)} booked already` : ""}.
+        Booking {formatHours(thisOne)} · total GPU time unknown
+        {booked > 0 ? `, ${formatHours(booked)} booked` : ""}
       </p>
     );
   }
   const after = booked + thisOne;
   return (
     <p className={`muted ${after > task.gpuHours ? "gpu-over" : ""}`}>
-      This booking {formatHours(thisOne)} · {formatHours(after)} of {formatHours(task.gpuHours)} booked with it
+      Booking {formatHours(thisOne)} · {formatHours(after)} of {formatHours(task.gpuHours)} needed
       {isAiEstimate(task) ? " (AI estimate)" : ""}
-      {after > task.gpuHours ? " · more than the task needs" : ""}
+      {after > task.gpuHours ? " · exceeds estimate" : ""}
     </p>
   );
 }
@@ -259,7 +259,7 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
       }}
     >
       <h3>New booking</h3>
-      <p className="muted">Drag the green block to move it, across GPUs too, or drag its edges to change the length.</p>
+      <p className="muted">Drag the green block to move across GPUs or resize.</p>
       <div className="gpu-form">
         <label htmlFor="gpu-form-task">Task</label>
         <select id="gpu-form-task" value={form.taskId} onChange={(e) => set({ taskId: e.target.value })}>
@@ -325,7 +325,7 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
 
       {form.taskId !== OTHER && <TaskProgress task={task} startAt={form.startAt} endAt={form.endAt} />}
       {!validTimes ? (
-        <p className="gpu-check bad">The end time must be after the start time.</p>
+        <p className="gpu-check bad">End time must be after start time.</p>
       ) : conflicts.length > 0 ? (
         <p className="gpu-check bad">
           Overlaps {conflicts.map((c) => `${bookingTitle(c)} (${formatRange(c.startAt, c.endAt)})`).join(", ")}.
@@ -335,7 +335,7 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
       )}
       {task?.blocked && (
         <p className="msg-warning">
-          Prerequisites of this task aren't completed yet. You can book now, but the job can't start until they are.
+          Prerequisites incomplete — job can't start until they're done.
         </p>
       )}
       {error && <p className="msg-error-inline" role="alert">{error}</p>}
@@ -436,7 +436,7 @@ function BookingDetail({ booking, schedule, task, onAction, onSave, onShowTask, 
         />
       )}
       {kind === "blocked" && (
-        <p className="msg-warning">The job can start once all prerequisites of this task are completed.</p>
+        <p className="msg-warning">Job can start once all prerequisites are done.</p>
       )}
       {error && <p className="msg-error-inline" role="alert">{error}</p>}
       <div className="gpu-actions">
@@ -522,9 +522,9 @@ function ManageGpus({ schedule, onApply, onClose }) {
             ×
           </button>
         </div>
-        <p className="muted">
-          Name GPUs as “machine / GPU”, for example “lab-server / GPU 0”. A GPU with planned or running bookings can
-          only be deactivated, not deleted.
+        <p className="gpu-modal-note">
+          Format: <code>machine / GPU</code> (e.g. <code>lab-server / GPU 0</code>). GPUs with active bookings can only
+          be deactivated.
         </p>
 
         <div className="gpu-manage">
@@ -610,50 +610,50 @@ function ManageGpus({ schedule, onApply, onClose }) {
               </span>
             </div>
           ))}
-        </div>
 
-        <form
-          className="gpu-manage-row add"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const added = name.trim();
-            if (!added) {
-              setError("Enter a GPU name.");
-              return;
-            }
-            if (await run(() => createGpu({ name: added, memoryGb: memoryValue(memory) }), `${added} added.`)) {
-              setName("");
-              setMemory("");
-            }
-          }}
-        >
-          <input
-            className="centered-name-input"
-            value={name}
-            maxLength={80}
-            placeholder="lab-server / GPU 2"
-            aria-label="New GPU name"
-            onChange={(e) => {
-              setName(e.target.value);
-              setError("");
+          <form
+            className="gpu-manage-row add"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const added = name.trim();
+              if (!added) {
+                setError("Enter a GPU name.");
+                return;
+              }
+              if (await run(() => createGpu({ name: added, memoryGb: memoryValue(memory) }), `${added} added.`)) {
+                setName("");
+                setMemory("");
+              }
             }}
-          />
-          <input
-            type="number"
-            min={1}
-            step={1}
-            value={memory}
-            placeholder="24"
-            aria-label="New GPU memory in GB"
-            onChange={(e) => setMemory(e.target.value)}
-          />
-          <span />
-          <span className="gpu-actions">
-            <button type="submit" className="btn" disabled={busy}>
-              Add GPU
-            </button>
-          </span>
-        </form>
+          >
+            <input
+              className="centered-name-input"
+              value={name}
+              maxLength={80}
+              placeholder="lab-server / GPU 2"
+              aria-label="New GPU name"
+              onChange={(e) => {
+                setName(e.target.value);
+                setError("");
+              }}
+            />
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={memory}
+              placeholder="24"
+              aria-label="New GPU memory in GB"
+              onChange={(e) => setMemory(e.target.value)}
+            />
+            <span />
+            <span className="gpu-actions">
+              <button type="submit" className="btn" disabled={busy}>
+                Add GPU
+              </button>
+            </span>
+          </form>
+        </div>
 
         <div className="gpu-actions">
           <button
@@ -670,7 +670,7 @@ function ManageGpus({ schedule, onApply, onClose }) {
           >
             Detect GPUs on this machine
           </button>
-          <span className="muted">Runs nvidia-smi on the computer running the board server.</span>
+          <span className="muted">Runs nvidia-smi on the server host.</span>
         </div>
         {notice && <p className="msg info">{notice}</p>}
         {error && <p className="msg-error-inline" role="alert">{error}</p>}
@@ -1034,8 +1034,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       <div className="panel-head">
         <h2>GPU schedule</h2>
         <span className="hint">
-          Click an empty spot to book from that hour. Drag a block to move it (across GPUs too) and drag its edges to
-          change the length. Bookings on the same GPU can't overlap.
+          Click a slot to book. Drag blocks to move (including across GPUs) or resize edges. No overlaps per GPU.
         </span>
       </div>
       <div className="gpu-body">

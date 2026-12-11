@@ -9,6 +9,7 @@ import {
   remainingHours,
 } from "./gpuState.js";
 import { bookingProgress } from "./gpuProgress.js";
+import DetailSection from "./DetailSection.jsx";
 import PrereqPicker from "./PrereqPicker.jsx";
 import ScheduleSection from "./ScheduleSection.jsx";
 import WorkloadSection from "./WorkloadSection.jsx";
@@ -43,13 +44,16 @@ function RelatedItem({ item, task, statusLabel, onLocate }) {
   );
 }
 
-function RelatedSection({ title, items, empty, tasksById, statusLabel, onLocate }) {
+function RelatedSection({ title, items, empty, tasksById, statusLabel, onLocate, taskId, summary, summaryTone }) {
   return (
-    <section className="related-section">
-      <h4>
-        {title}
-        {items.length > 0 && <span className="count">{items.length}</span>}
-      </h4>
+    <DetailSection
+      title={title}
+      badge={items.length > 0 ? items.length : null}
+      summary={summary}
+      summaryTone={summaryTone}
+      resetKey={taskId}
+      sectionClass="related-section"
+    >
       {items.length === 0 ? (
         <p className="muted">{empty}</p>
       ) : (
@@ -65,7 +69,7 @@ function RelatedSection({ title, items, empty, tasksById, statusLabel, onLocate 
           ))}
         </ul>
       )}
-    </section>
+    </DetailSection>
   );
 }
 
@@ -156,10 +160,28 @@ function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
   };
 
   const canConfirm = task.needsGpu && isAiEstimate(task) && task.gpuHours != null;
+  const progress = bookingProgress(task);
+  const ai = isAiEstimate(task);
+  const gpuSummary = pending
+    ? "Estimating…"
+    : !task.needsGpu
+      ? "No GPU"
+      : activeBooking
+        ? `${formatHours(progress.booked)} booked`
+        : task.gpuHours != null
+          ? `${ai ? "~" : ""}${formatHours(task.gpuHours)}${ai ? " AI" : ""} · ${formatHours(progress.booked)} booked`
+          : "Needs GPU";
+  const gpuSummaryTone = pending || !task.needsGpu ? "muted" : !activeBooking && ai && task.gpuHours != null ? "ai" : "gpu";
 
   return (
-    <section className="related-section gpu-section">
-      <h4>GPU</h4>
+    <DetailSection
+      title="GPU"
+      summary={gpuSummary}
+      summaryTone={gpuSummaryTone}
+      forceOpen={editing}
+      resetKey={task.id}
+      sectionClass="gpu-section"
+    >
       <GpuFacts task={task} />
       {b && (
         <p className={`gpu-band ${bookingKind(b)} inline`}>
@@ -243,7 +265,7 @@ function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
           </div>
         </>
       )}
-    </section>
+    </DetailSection>
   );
 }
 
@@ -390,16 +412,24 @@ export default function TaskDetail({
   const kind = stateKind(task);
 
   // Place to the right of the card, or to the left if there is no room.
+  // Also recompute when sections expand/collapse (changing popover height).
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    let left = anchor.right + GAP;
-    if (left + width > window.innerWidth - MARGIN) left = anchor.left - GAP - width;
-    // Narrow screens: neither side fits, so keep the whole popover on screen.
-    left = Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN));
-    const top = Math.min(Math.max(MARGIN, anchor.top), window.innerHeight - height - MARGIN);
-    setPos({ left, top: Math.max(MARGIN, top) });
+    const updatePosition = () => {
+      const { width, height } = el.getBoundingClientRect();
+      let left = anchor.right + GAP;
+      if (left + width > window.innerWidth - MARGIN) left = anchor.left - GAP - width;
+      // Narrow screens: neither side fits, so keep the whole popover on screen.
+      left = Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN));
+      const top = Math.min(Math.max(MARGIN, anchor.top), window.innerHeight - height - MARGIN);
+      setPos({ left, top: Math.max(MARGIN, top) });
+    };
+    updatePosition();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(updatePosition);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [anchor, task.prerequisites.length, task.dependents.length, mode]);
 
   // Switching to another card starts in view mode again.
@@ -431,6 +461,15 @@ export default function TaskDetail({
   // The status line already says Ready / Completed / Waiting for X. When a
   // task waits for several prerequisites, name them (the status only counts them).
   const blockers = isDone ? [] : task.prerequisites.filter((p) => p.status !== "done");
+  const pendingPrereqs = task.prerequisites.filter((p) => p.status !== "done").length;
+  const prereqSummary =
+    task.prerequisites.length === 0 ? "None" : pendingPrereqs > 0 ? `${pendingPrereqs} pending` : "All done";
+  const prereqTone =
+    task.prerequisites.length === 0 ? "muted" : pendingPrereqs > 0 ? "warn" : "done";
+  const depSummary =
+    task.dependents.length === 0
+      ? "None"
+      : `${task.dependents.length} ${task.dependents.length === 1 ? "task" : "tasks"}`;
 
   return (
     <div
@@ -494,25 +533,33 @@ export default function TaskDetail({
       <p className={`detail-desc ${task.description ? "" : "muted"}`}>{task.description || "No description yet."}</p>
       {task.summary && <p className="detail-desc">{task.summary}</p>}
 
-      <ScheduleSection task={task} members={members} onSaveTask={onSaveTask} />
-      <WorkloadSection task={task} onSaveTask={onSaveTask} onEstimate={onEstimate} />
-      <RelatedSection
-        title="Prerequisites"
-        items={task.prerequisites}
-        empty="None."
-        tasksById={tasksById}
-        statusLabel={(item) => (item.status === "done" ? "Completed" : "Not completed")}
-        onLocate={onLocate}
-      />
-      <RelatedSection
-        title="Dependent Tasks"
-        items={task.dependents}
-        empty="None."
-        tasksById={tasksById}
-        statusLabel={(item, t) => t?.stateText ?? (item.status === "done" ? "Completed" : "Not completed")}
-        onLocate={onLocate}
-      />
-      <GpuSection task={task} onOpenGpu={onOpenGpu} onSaveTask={onSaveTask} onEstimateGpu={onEstimateGpu} />
+      <div className="detail-sections">
+        <ScheduleSection task={task} members={members} onSaveTask={onSaveTask} />
+        <WorkloadSection task={task} onSaveTask={onSaveTask} onEstimate={onEstimate} />
+        <RelatedSection
+          title="Prerequisites"
+          items={task.prerequisites}
+          empty="None."
+          tasksById={tasksById}
+          statusLabel={(item) => (item.status === "done" ? "Completed" : "Not completed")}
+          onLocate={onLocate}
+          taskId={task.id}
+          summary={prereqSummary}
+          summaryTone={prereqTone}
+        />
+        <RelatedSection
+          title="Dependent Tasks"
+          items={task.dependents}
+          empty="None."
+          tasksById={tasksById}
+          statusLabel={(item, t) => t?.stateText ?? (item.status === "done" ? "Completed" : "Not completed")}
+          onLocate={onLocate}
+          taskId={task.id}
+          summary={depSummary}
+          summaryTone="muted"
+        />
+        <GpuSection task={task} onOpenGpu={onOpenGpu} onSaveTask={onSaveTask} onEstimateGpu={onEstimateGpu} />
+      </div>
 
       <div className="detail-manage">
         <button type="button" className="btn ghost" onClick={() => setMode("edit")}>

@@ -1,10 +1,15 @@
 """AI task suggestions from an OpenAI-compatible chat API.
 
-The provider is chosen by AI_PROVIDER (read by Flask on every request):
-  openrouter (default)  model "openrouter/free",     key OPENROUTER_API_KEY
-  groq                  model "openai/gpt-oss-20b",  key GROQ_API_KEY
+The provider is chosen by AI_PROVIDER (read on every request from the settings
+saved in backend/.env by the AI settings dialog; see app.load_local_env()):
+  openrouter (default)  model "openrouter/free",     key OPENROUTER_API_KEY, OPENROUTER_MODEL
+  groq                  model "openai/gpt-oss-20b",  key GROQ_API_KEY,       GROQ_MODEL
+  gemini                model "gemini-flash-latest", key GEMINI_API_KEY,     GEMINI_MODEL
+<PROVIDER>_MODEL picks another model; only free models are offered.
 Only the selected provider is called. Only the Flask server reads the keys;
-the browser never sees them.
+the browser never sees them. The AI settings dialog can change the provider and
+model and send a new key once (settings_updates()); app.py saves it to
+backend/.env. list_models() asks the provider which models the key may use.
 
 Flow:
   1. suggest():   ask the model for candidate tasks as JSON, parse and check the
@@ -24,12 +29,11 @@ is validated strictly here.
 """
 import json
 import math
-import os
 import re
 import socket
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 PROVIDER_ENV = "AI_PROVIDER"
 DEFAULT_PROVIDER = "openrouter"
@@ -41,8 +45,10 @@ class Provider:
     key: str          # value of AI_PROVIDER
     name: str         # shown to users
     url: str
-    model: str
+    model: str        # default model; <model_env> in the environment picks another
     key_env: str
+    models_url: str = ""   # lists the models this key may use (AI settings dialog)
+    model_env: str = ""
     extra_headers: dict = field(default_factory=dict)
 
 
@@ -53,6 +59,8 @@ PROVIDERS = {
         url="https://openrouter.ai/api/v1/chat/completions",
         model="openrouter/free",
         key_env="OPENROUTER_API_KEY",
+        models_url="https://openrouter.ai/api/v1/models",
+        model_env="OPENROUTER_MODEL",
         extra_headers={
             "HTTP-Referer": "http://localhost",
             "X-Title": "Group 22 Experiment Coordination Board",
@@ -64,8 +72,57 @@ PROVIDERS = {
         url="https://api.groq.com/openai/v1/chat/completions",
         model="openai/gpt-oss-20b",
         key_env="GROQ_API_KEY",
+        models_url="https://api.groq.com/openai/v1/models",
+        model_env="GROQ_MODEL",
+    ),
+    # Free tier: prompts may be used by Google to improve its products.
+    "gemini": Provider(
+        key="gemini",
+        name="Google Gemini",
+        url="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        model="gemini-flash-latest",
+        key_env="GEMINI_API_KEY",
+        models_url="https://generativelanguage.googleapis.com/v1beta/openai/models",
+        model_env="GEMINI_MODEL",
     ),
 }
+
+# Model IDs from the providers' lists: letters, digits and . _ - : /
+MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/\-]{1,200}")
+# Only free models are offered. OpenRouter bills anything else, so only its free
+# router and ":free" models may be picked there. Groq and Gemini keys stay on their
+# free tiers unless billing is added in their consoles.
+OPENROUTER_FREE_ROUTER = "openrouter/free"
+# Non-chat models in the Groq and Gemini lists (speech, embeddings, images, safety filters).
+NON_CHAT_MODEL_WORDS = ("whisper", "tts", "guard", "embedding", "imagen", "veo", "image", "audio",
+                        "live", "orpheus", "playai", "aqa", "learnlm")
+# Gemini's list also holds music, image, robotics, agent and research models with
+# no stable naming, so only its text chat families are offered: Gemini Flash,
+# Flash-Lite and Pro (versioned, preview or -latest) and instruction-tuned Gemma.
+GEMINI_CHAT_MODEL = re.compile(
+    r"gemini-(?:\d+(?:\.\d+)?-)?(?:flash|flash-lite|pro)(?:-preview(?:-[0-9-]+)?)?(?:-latest)?"
+    r"|gemma-\d+(?:\.\d+)?-[a-z0-9.-]+-it"
+)
+
+
+def is_free_model(provider, model):
+    if provider.key == "openrouter":
+        return model == OPENROUTER_FREE_ROUTER or model.endswith(":free")
+    return True
+
+
+def is_chat_model(provider, model):
+    """False for models in the provider's list that cannot answer a chat prompt."""
+    if provider.key == "gemini":
+        return GEMINI_CHAT_MODEL.fullmatch(model) is not None
+    if provider.key == "openrouter":
+        return True
+    return not any(w in model.lower() for w in NON_CHAT_MODEL_WORDS)
+
+
+def with_model(provider, model):
+    """The provider with another model picked in AI settings."""
+    return replace(provider, model=model) if model and model != provider.model else provider
 
 MAX_TASKS = 10
 MAX_TITLE = 120
@@ -279,7 +336,7 @@ def _error_from_status(status, detail, retry_after=None, provider=PROVIDERS["ope
     suffix = f" ({detail})" if detail else ""
     if status == 401:
         return SuggestionError(
-            "invalid_key", f"{name} rejected the API key. Check {provider.key_env} and restart the server.", 502
+            "invalid_key", f"{name} rejected the API key. Enter a new key in AI settings.", 502
         )
     if status == 402:
         return SuggestionError("insufficient_credits", f"{name} reports insufficient credits{suffix}.", 502)
@@ -294,6 +351,12 @@ def _error_from_status(status, detail, retry_after=None, provider=PROVIDERS["ope
             429,
             retry_after,
         )
+    if status == 404:
+        return SuggestionError(
+            "model_not_found",
+            f'{name} cannot find the model "{provider.model}"{suffix}. Pick another model in AI settings.',
+            502,
+        )
     if status in (408, 504):
         return SuggestionError("timeout", "The model took too long to answer. Try again.", 504)
     if status in (498, 502, 503):  # 498: Groq flex tier over capacity
@@ -304,8 +367,14 @@ def _error_from_status(status, detail, retry_after=None, provider=PROVIDERS["ope
 
 
 def _error_detail(body):
+    """The provider's error message. Gemini wraps it in a list: [{"error": {...}}]."""
     try:
-        err = json.loads(body).get("error") or {}
+        data = json.loads(body)
+        if isinstance(data, list) and data:
+            data = data[0]
+        err = data.get("error") or {}
+        if not isinstance(err, dict):
+            return str(err)[:200]
         return str(err.get("message") or "")[:200]
     except (ValueError, AttributeError):
         return ""
@@ -697,44 +766,185 @@ def select_batch(items, selected, existing_titles, error=_bad_format):
         issues.append(f"At most {MAX_TASKS} tasks can be added at once; {len(chosen)} are selected.")
     issues += validate_batch(chosen, existing_titles)
     return {"tasks": chosen, "issues": issues, "warnings": warnings}
+# ---------- models a key may use (AI settings dialog) ----------
+
+MODELS_TIMEOUT_SECONDS = 20
+
+
+def parse_models(provider, data):
+    """Free chat models from a provider's model list, sorted, default first.
+
+    OpenRouter: {"data": [{"id", "name", "pricing": {...}}]}, kept only when free.
+    Groq and Gemini (OpenAI format): {"data": [{"id": ...}]}; Gemini ids may
+    start with "models/"."""
+    items = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise SuggestionError("upstream_error", f"{provider.name} returned a model list in an unknown format.", 502)
+    found = {}
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        model_id = item["id"].strip()
+        if model_id.startswith("models/"):
+            model_id = model_id[len("models/"):]
+        if not MODEL_PATTERN.fullmatch(model_id) or not is_free_model(provider, model_id):
+            continue
+        if not is_chat_model(provider, model_id):
+            continue
+        if item.get("active") is False:  # Groq marks retired models
+            continue
+        name = item.get("name") if isinstance(item.get("name"), str) and item["name"].strip() else model_id
+        found[model_id] = name.strip()[:120]
+    found.setdefault(provider.model, provider.model)  # the default is always offered
+    ordered = sorted(found, key=lambda m: (m != provider.model, m.lower()))
+    return [{"id": m, "name": found[m]} for m in ordered]
+
+
+def list_models(provider, api_key, urlopen=urllib.request.urlopen, timeout=MODELS_TIMEOUT_SECONDS):
+    """Ask the provider which models this key may use; free chat models only."""
+    req = urllib.request.Request(
+        provider.models_url,
+        method="GET",
+        headers={"Authorization": f"Bearer {api_key}", "User-Agent": USER_AGENT, **provider.extra_headers},
+    )
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        detail = _error_detail(body)
+        if e.code == 404:  # the list itself is missing, not a model
+            suffix = f" ({detail})" if detail else ""
+            raise SuggestionError(
+                "upstream_error", f"{provider.name} returned an error (HTTP 404){suffix}.", 502) from None
+        raise _error_from_status(e.code, detail, _retry_after(e.headers), provider) from None
+    except (socket.timeout, TimeoutError):
+        raise SuggestionError("timeout", f"{provider.name} took too long to list its models.", 504) from None
+    except urllib.error.URLError as e:
+        raise SuggestionError(
+            "network_error", f"Could not reach {provider.name} ({e.reason}). Check the network connection.", 502
+        ) from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise SuggestionError("upstream_error", f"{provider.name} returned a response that is not JSON.", 502) from None
+    return parse_models(provider, data)
 
 
 # ---------- the suggester used by the app ----------
 
 def resolve_provider(environ):
-    """(Provider, None) for a valid AI_PROVIDER, else (None, error message)."""
+    """(Provider, None) for a valid AI_PROVIDER, else (None, error message).
+    The provider carries the model picked in AI settings (<PROVIDER>_MODEL)."""
     value = (environ.get(PROVIDER_ENV) or DEFAULT_PROVIDER).strip().lower()
     provider = PROVIDERS.get(value)
     if provider is None:
-        options = " or ".join(PROVIDERS)
-        return None, f'Unknown {PROVIDER_ENV} "{value}". Use {options}, then restart the server.'
-    return provider, None
+        options = ", ".join(PROVIDERS)
+        return None, f'Unknown {PROVIDER_ENV} "{value}". Use {options}, or pick a provider in AI settings.'
+    return with_model(provider, chosen_model(provider, environ)), None
+
+
+def chosen_model(provider, environ):
+    """The model saved for this provider, or its default. A saved model that is not
+    a valid free chat model (e.g. a paid OpenRouter model typed into .env, or a
+    Gemini music model saved before the list was filtered) is ignored."""
+    model = (environ.get(provider.model_env) or "").strip() if provider.model_env else ""
+    if model and MODEL_PATTERN.fullmatch(model) and is_free_model(provider, model) and is_chat_model(provider, model):
+        return model
+    return provider.model
+
+
+# Provider keys are long tokens such as "gsk_..." or "sk-or-v1-...". Anything with
+# spaces, quotes, "#" or line breaks is refused, so a key can never add other lines
+# or settings to backend/.env.
+API_KEY_PATTERN = re.compile(r"[A-Za-z0-9_\-.:+/=]{8,512}")
+
+
+def settings_updates(provider_key, api_key, model=None):
+    """Check a change from the AI settings dialog and return the environment
+    values to save, e.g. {"AI_PROVIDER": "groq", "GROQ_MODEL": "...", "GROQ_API_KEY": "..."}.
+
+    An empty or missing api_key keeps the provider's saved key; an empty or
+    missing model keeps its saved model. Error messages never repeat the key."""
+    if not isinstance(provider_key, str) or provider_key.strip().lower() not in PROVIDERS:
+        options = ", ".join(PROVIDERS)
+        raise SuggestionError("invalid_provider", f"Pick a provider: {options}.", 400)
+    provider = PROVIDERS[provider_key.strip().lower()]
+    updates = {PROVIDER_ENV: provider.key}
+    if model is not None and not (isinstance(model, str) and not model.strip()):
+        if not isinstance(model, str) or not MODEL_PATTERN.fullmatch(model.strip()):
+            raise SuggestionError("invalid_model", "Pick a model from the list.", 400)
+        if not is_chat_model(provider, model.strip()):
+            raise SuggestionError("invalid_model", "Pick a chat model from the list.", 400)
+        if not is_free_model(provider, model.strip()):
+            raise SuggestionError(
+                "paid_model",
+                f'Only free {provider.name} models can be used: "{OPENROUTER_FREE_ROUTER}" or a model ending in ":free".',
+                400,
+            )
+        updates[provider.model_env] = model.strip()
+    if api_key is None or (isinstance(api_key, str) and not api_key.strip()):
+        return updates
+    if not isinstance(api_key, str) or not API_KEY_PATTERN.fullmatch(api_key.strip()):
+        raise SuggestionError(
+            "invalid_key_format",
+            "That does not look like an API key. Paste the whole key without spaces or quotes.",
+            400,
+        )
+    updates[provider.key_env] = api_key.strip()
+    return updates
 
 
 class AiSuggester:
-    """Reads AI_PROVIDER and the matching key on every request. Only the
-    selected provider is ever called."""
+    """Reads AI_PROVIDER and the matching key from `environ` on every request.
+    `environ` holds the settings saved in backend/.env (app.load_local_env()),
+    not the process environment. Only the selected provider is ever called."""
 
-    def __init__(self, urlopen=urllib.request.urlopen, environ=os.environ):
+    def __init__(self, urlopen=urllib.request.urlopen, environ=None):
         self._urlopen = urlopen
-        self._environ = environ
+        self._environ = {} if environ is None else environ
 
     def _api_key(self, provider):
         return (self._environ.get(provider.key_env) or "").strip()
+
+    def providers(self):
+        """Every provider the settings dialog offers: its picked model, its default,
+        and whether its key is saved."""
+        return [
+            {"key": p.key, "name": p.name, "model": chosen_model(p, self._environ),
+             "defaultModel": p.model, "hasKey": bool(self._api_key(p))}
+            for p in PROVIDERS.values()
+        ]
+
+    def models(self, provider_key):
+        """Free chat models the saved key for this provider may use."""
+        provider = PROVIDERS.get(provider_key)
+        if provider is None:
+            raise SuggestionError("invalid_provider", f"Pick a provider: {', '.join(PROVIDERS)}.", 400)
+        key = self._api_key(provider)
+        if not key:
+            raise SuggestionError("missing_key", f"Save a {provider.name} API key first to load its models.", 400)
+        return list_models(provider, key, urlopen=self._urlopen)
 
     def status(self):
         """What the AI Assistant panel shows. Never includes the key itself."""
         provider, problem = resolve_provider(self._environ)
         if problem:
             return {"configured": False, "provider": None, "providerName": None,
-                    "model": None, "keyEnv": None, "configError": problem}
+                    "model": None, "keyEnv": None, "configError": problem,
+                    "providers": self.providers()}
         return {
             "configured": bool(self._api_key(provider)),
             "provider": provider.key,
             "providerName": provider.name,
             "model": provider.model,
             "keyEnv": provider.key_env,
+            "providers": self.providers(),
         }
+
+    def apply_settings(self, updates):
+        """Use the values from settings_updates() from the next request on."""
+        self._environ.update(updates)
 
     @property
     def model(self):
@@ -758,8 +968,7 @@ class AiSuggester:
             raise SuggestionError(
                 "missing_key",
                 f"The AI assistant is set to use {provider.name} ({PROVIDER_ENV}={provider.key}), but "
-                f"{provider.key_env} is not set. Set {provider.key_env} in the PowerShell window that "
-                "starts Flask, then restart the server.",
+                f"{provider.key_env} is not set. Add the key in AI settings.",
                 503,
             )
         return provider, key
