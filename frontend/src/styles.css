@@ -2164,6 +2164,28 @@ dialog.member-modal::backdrop {
   align-self: auto;
 }
 
+/* ---------- AI settings dialog (AiSettings.jsx) ---------- */
+.chat .panel-head [data-testid="ai-status"] { margin-left: auto; }
+.chat .panel-head .ai-settings-btn { margin-left: -4px; white-space: nowrap; }
+dialog.ai-settings { width: min(460px, calc(100vw - 24px)); }
+.ai-settings-form {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: center; font-size: 0.85rem;
+}
+.ai-settings-form > label { color: var(--muted); }
+.ai-settings-form select,
+.ai-settings-form input {
+  font: inherit; font-size: 0.85rem; padding: 5px 7px; min-width: 0; width: 100%;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--panel); color: var(--text);
+}
+.ai-key-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ai-key-field .status { white-space: nowrap; font-size: 0.75rem; }
+.ai-settings-form .ai-settings-note,
+.ai-settings-form .msg-error-inline,
+.ai-settings-form .form-actions { grid-column: 1 / -1; margin: 0; }
+.ai-settings-note { font-size: 0.78rem; }
+.ai-settings-form .form-actions { justify-content: flex-end; }
+
 /* ---------- Resizable panel split handles ---------- */
 .split-handle {
   flex: 0 0 auto;

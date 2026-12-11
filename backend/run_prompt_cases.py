@@ -3,8 +3,8 @@
     backend\\.venv\\Scripts\\python.exe backend\\run_prompt_cases.py          # all cases
     backend\\.venv\\Scripts\\python.exe backend\\run_prompt_cases.py S G1     # only S*, and G1
 
-AI_PROVIDER and its key come from the shell or from backend/.env (the same file
-`python backend/app.py` uses). Never commit the key.
+AI_PROVIDER, the model and its key come from backend/.env, saved there by the
+board's AI settings dialog (the same settings the app uses). Never commit the key.
 
 Prints each case's expected and observed answer so they can be recorded in
 docs/PROMPT_TESTS.md. Uses the same prompts and parsers as the app:
@@ -18,7 +18,7 @@ import time
 
 from ai_suggest import (NOT_ML_REPLIES, OFF_TOPIC_REPLIES, REASON_NO_WORK, REASON_NOT_ML, AiSuggester,
                         SuggestionError, fixed_reply)
-from app import sync_local_env
+from app import load_local_env
 
 PAUSE_SECONDS = 5  # between calls, to stay under free-plan per-minute rate limits
 
@@ -122,10 +122,9 @@ def run_estimate(suggester, cid, title, desc, expected, judge):
 
 
 def main(selected):
-    sync_local_env()  # read AI_PROVIDER and the key from backend/.env if the shell has none
-    suggester = AiSuggester()
+    suggester = AiSuggester(environ=load_local_env())  # what AI settings saved in backend/.env
     if not suggester.configured():
-        sys.exit("No API key for the selected provider. Set AI_PROVIDER and its key first.")
+        sys.exit("No API key for the selected provider. Start the board and add the key in AI settings first.")
     print(f"Provider: {suggester.provider_name} · Model: {suggester.model}\n")
 
     def wanted(cid):

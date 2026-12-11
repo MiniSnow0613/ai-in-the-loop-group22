@@ -75,6 +75,16 @@ export function fetchAiStatus() {
   return request("/api/ai/status");
 }
 
+/** Pick the provider and model, and optionally send a new key ("" keeps the saved one). Returns the new status. */
+export function saveAiSettings(provider, model, apiKey) {
+  return request("/api/ai/settings", json("PUT", { provider, model, apiKey }));
+}
+
+/** Free chat models the saved key for this provider may use: { models: [{ id, name }] }. */
+export function fetchAiModels(provider) {
+  return request(`/api/ai/models?provider=${encodeURIComponent(provider)}`);
+}
+
 /** Ask for candidate tasks. Nothing is saved yet. */
 export function requestSuggestions(description) {
   return request("/api/suggestions", json("POST", { description }));
