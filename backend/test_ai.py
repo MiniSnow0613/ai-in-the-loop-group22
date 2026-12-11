@@ -816,27 +816,52 @@ def test_settings_unavailable_with_a_fake_suggester(db, tmp_path):
     assert resp.status_code == 503 and not (tmp_path / ".env").exists()
 
 
-def test_sync_local_env_persists_and_reloads_keys(tmp_path):
-    from app import sync_local_env
-
+def test_app_reads_ai_settings_from_env_file(db, tmp_path):
     env_file = tmp_path / ".env"
+    env_file.write_text("AI_PROVIDER=groq\nGROQ_API_KEY=gsk-saved-123\nBOARD_DB_PATH=ignored\n", encoding="utf-8")
+    status = create_app(db, env_path=env_file).test_client().get("/api/ai/status").get_json()
+    assert status["provider"] == "groq" and status["configured"] is True
 
-    # First run with keys set in the shell -> saves them to .env
-    first_env = {"AI_PROVIDER": "groq", "GROQ_API_KEY": "gsk-saved-123"}
-    sync_local_env(env_file, first_env)
-    assert env_file.is_file()
+    from app import load_local_env
+    assert load_local_env(env_file) == {"AI_PROVIDER": "groq", "GROQ_API_KEY": "gsk-saved-123"}
 
-    # Next run with empty shell -> reloads saved values from .env
-    second_env = {}
-    sync_local_env(env_file, second_env)
-    assert second_env == {"AI_PROVIDER": "groq", "GROQ_API_KEY": "gsk-saved-123"}
 
-    # Later run with a new key -> updates .env and preserves other saved values
-    third_env = {"GROQ_API_KEY": "gsk-updated-456"}
-    sync_local_env(env_file, third_env)
-    assert third_env == {"AI_PROVIDER": "groq", "GROQ_API_KEY": "gsk-updated-456"}
+def test_shell_environment_variables_are_not_read(db, tmp_path, monkeypatch):
+    """Only AI settings (backend/.env) choose the provider and key: a value left in
+    the shell must neither override the saved settings nor be written to .env."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("AI_PROVIDER=gemini\nGEMINI_API_KEY=AIza-saved-123\n", encoding="utf-8")
+    before = env_file.read_text(encoding="utf-8")
+    monkeypatch.setenv("AI_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-from-shell-123")
 
-    fourth_env = {}
-    sync_local_env(env_file, fourth_env)
-    assert fourth_env == {"AI_PROVIDER": "groq", "GROQ_API_KEY": "gsk-updated-456"}
+    status = create_app(db, env_path=env_file).test_client().get("/api/ai/status").get_json()
+    assert status["provider"] == "gemini" and status["configured"] is True
+    assert {p["key"]: p["hasKey"] for p in status["providers"]}["groq"] is False
+    assert env_file.read_text(encoding="utf-8") == before
 
+
+def test_no_env_file_means_no_key_even_with_shell_keys(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-from-shell-123")
+    status = create_app(db, env_path=tmp_path / ".env").test_client().get("/api/ai/status").get_json()
+    assert status["configured"] is False
+    assert not (tmp_path / ".env").exists()
+
+
+def test_ai_settings_survive_a_restart(db, tmp_path, monkeypatch):
+    """Save in AI settings, then start the server again (a new app on the same
+    .env) in a shell that still has older values set: the saved settings win."""
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("AI_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-old-key-123")
+    first = create_app(db, env_path=env_file).test_client()
+    resp = first.put("/api/ai/settings", json={"provider": "gemini", "apiKey": "AIza-new-key-456"})
+    assert resp.status_code == 200 and resp.get_json()["provider"] == "gemini"
+
+    restarted = create_app(db, env_path=env_file).test_client()
+    status = restarted.get("/api/ai/status").get_json()
+    assert status["provider"] == "gemini" and status["configured"] is True
+
+    from app import read_env_file
+    assert read_env_file(env_file) == {"AI_PROVIDER": "gemini", "GEMINI_API_KEY": "AIza-new-key-456"}

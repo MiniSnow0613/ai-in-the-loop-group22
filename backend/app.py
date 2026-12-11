@@ -680,8 +680,9 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     if estimate_backlog is None:
         estimate_backlog = os.environ.get("BOARD_ESTIMATE_BACKLOG", "1").strip() != "0"
     app.config["DB_PATH"] = str(db_path or os.environ.get("BOARD_DB_PATH") or DEFAULT_DB_PATH)
-    # Tests pass a fake suggester; the real one calls the provider set by AI_PROVIDER.
-    app.config["SUGGESTER"] = suggester or AiSuggester()
+    # Tests pass a fake suggester. The real one uses the provider, model and key saved
+    # in backend/.env by the AI settings dialog; shell environment variables are not read.
+    app.config["SUGGESTER"] = suggester or AiSuggester(environ=load_local_env(app.config["ENV_PATH"]))
     # Tests run GPU estimates inline; the server runs them on a background thread.
     app.config["GPU_ESTIMATE_RUNNER"] = gpu_estimate_runner or run_in_background
     init_db(app.config["DB_PATH"])
@@ -1255,26 +1256,18 @@ def save_local_env(updates, env_path=LOCAL_ENV_PATH):
         write_env_file(env_path, merged)
 
 
-def sync_local_env(env_path=LOCAL_ENV_PATH, environ=os.environ):
-    """Load saved AI settings from backend/.env, and persist any newly provided ones."""
+def load_local_env(env_path=LOCAL_ENV_PATH):
+    """The AI settings saved in backend/.env by the AI settings dialog.
+
+    backend/.env is the only source of the provider, model and keys: shell
+    environment variables such as GROQ_API_KEY are not read, so a value left in
+    a PowerShell window can never override what was saved in AI settings. Every
+    way of starting the server (python backend/app.py, flask run) reads it."""
     stored = read_env_file(env_path)
-
-    updated = dict(stored)
-    for key in SAVED_ENV_KEYS:
-        current = (environ.get(key) or "").strip()
-        if current:
-            updated[key] = current
-
-    if updated != stored:
-        write_env_file(env_path, updated)
-
-    for key, val in updated.items():
-        if val and not (environ.get(key) or "").strip():
-            environ[key] = val
+    return {k: v for k, v in stored.items() if k in SAVED_ENV_KEYS and v}
 
 
 if __name__ == "__main__":
-    sync_local_env()
     port = int(os.environ.get("PORT", "5000"))
     create_app().run(host="127.0.0.1", port=port, debug=False)
 

@@ -15,9 +15,9 @@ def no_real_env_file(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_ai_keys(monkeypatch):
-    """Tests that use the default AiSuggester read os.environ. Drop the provider
-    keys so a key set in the developer's shell can't trigger real API calls
-    (for example the background GPU estimate after creating a task)."""
+    """The app reads AI settings only from the env file (a temp file in tests, see
+    no_real_env_file), never from os.environ. Drop the provider keys anyway, so a
+    key set in the developer's shell can't reach a test even if that changes."""
     for provider in ai_suggest.PROVIDERS.values():
         monkeypatch.delenv(provider.key_env, raising=False)
         if provider.model_env:

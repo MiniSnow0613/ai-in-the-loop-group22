@@ -1,6 +1,7 @@
 """AI task suggestions from an OpenAI-compatible chat API.
 
-The provider is chosen by AI_PROVIDER (read by Flask on every request):
+The provider is chosen by AI_PROVIDER (read on every request from the settings
+saved in backend/.env by the AI settings dialog; see app.load_local_env()):
   openrouter (default)  model "openrouter/free",     key OPENROUTER_API_KEY, OPENROUTER_MODEL
   groq                  model "openai/gpt-oss-20b",  key GROQ_API_KEY,       GROQ_MODEL
   gemini                model "gemini-flash-latest", key GEMINI_API_KEY,     GEMINI_MODEL
@@ -28,7 +29,6 @@ is validated strictly here.
 """
 import json
 import math
-import os
 import re
 import socket
 import urllib.error
@@ -850,12 +850,13 @@ def settings_updates(provider_key, api_key, model=None):
 
 
 class AiSuggester:
-    """Reads AI_PROVIDER and the matching key on every request. Only the
-    selected provider is ever called."""
+    """Reads AI_PROVIDER and the matching key from `environ` on every request.
+    `environ` holds the settings saved in backend/.env (app.load_local_env()),
+    not the process environment. Only the selected provider is ever called."""
 
-    def __init__(self, urlopen=urllib.request.urlopen, environ=os.environ):
+    def __init__(self, urlopen=urllib.request.urlopen, environ=None):
         self._urlopen = urlopen
-        self._environ = environ
+        self._environ = {} if environ is None else environ
 
     def _api_key(self, provider):
         return (self._environ.get(provider.key_env) or "").strip()
