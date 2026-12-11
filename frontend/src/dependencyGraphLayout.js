@@ -200,25 +200,17 @@ function edgePath(from, to, slots) {
 }
 
 /**
- * Quick check before linking `fromId` as a prerequisite of `toId` in the graph.
- * Returns null when the link may be tried, else the reason it can't. Only for
- * instant feedback while dragging: the backend validates every change again
- * (prerequisite_problem and schedule.py) and has the final word.
+ * Why `fromId` can't be linked as a prerequisite of `toId` in the graph, or
+ * null when the link may be tried. The rules live in the backend only: each
+ * board task carries `linkBlocks` ({ candidate id: reason }, computed with the
+ * same check as saving), so this is a lookup for instant feedback while
+ * dragging. Saving (PATCH /api/tasks) still checks again, e.g. if the board
+ * changed meanwhile, and has the final word.
  */
 export function linkProblem(tasks, fromId, toId) {
-  const byId = new Map(tasks.map((t) => [t.id, t]));
-  const from = byId.get(fromId);
-  const to = byId.get(toId);
-  if (!from || !to) return "Unknown task.";
-  if (fromId === toId) return "A task cannot depend on itself.";
-  if (prereqIds(to).includes(fromId)) return `"${to.title}" already depends on "${from.title}".`;
-  if (relatedIds(tasks, fromId).up.has(toId)) {
-    return `Circular dependency: "${from.title}" already depends on "${to.title}".`;
-  }
-  if (to.status === "done" && from.status !== "done") {
-    return `"${to.title}" is completed, so its prerequisites must be completed too.`;
-  }
-  return null;
+  const to = tasks.find((t) => t.id === toId);
+  if (!to || !tasks.some((t) => t.id === fromId)) return "Unknown task.";
+  return to.linkBlocks?.[fromId] ?? null;
 }
 
 /** Prerequisite ids of `taskId` after adding or removing `prereqId`, for PATCH /api/tasks. */

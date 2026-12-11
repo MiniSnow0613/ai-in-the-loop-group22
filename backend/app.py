@@ -304,6 +304,27 @@ def load_schedule_tasks(conn):
     return schedule_tasks(rows, load_prerequisites(conn, {r["id"] for r in rows}))
 
 
+def prerequisite_link_blocks(by_id, prereqs, dependents):
+    """{task id: {candidate id: reason}}: which tasks can't be added as a prerequisite.
+
+    The Dependency Graph looks these up while dragging, for instant feedback
+    without its own copy of the rules. Candidates that may be linked are left
+    out. Uses prerequisites_rule, the same check as saving.
+    """
+    blocks = {}
+    for tid, row in by_id.items():
+        downstream = downstream_of(dependents, tid)
+        blocks[tid] = {}
+        for cid, cand in by_id.items():
+            if cid in prereqs[tid]:
+                blocks[tid][cid] = f"“{row['title']}” already depends on “{cand['title']}”."
+                continue
+            problem = prerequisites_rule(by_id, downstream, tid, [cid], row["status"])
+            if problem:
+                blocks[tid][cid] = problem[0]
+    return blocks
+
+
 def build_board(conn):
     members = [dict(r) for r in conn.execute("SELECT id, name FROM members ORDER BY position")]
     names = {m["id"]: m["name"] for m in members}
@@ -318,6 +339,7 @@ def build_board(conn):
     # the Timeline itself is placed by planned dates.
     timeline_rows = compute_rows(prereqs)
     schedule_issues = schedule.board_issues(schedule_tasks(rows, prereqs))
+    link_blocks = prerequisite_link_blocks(by_id, prereqs, dependents)
     gpu_bookings = gpu.task_bookings(conn)
     booked_hours = gpu.booked_hours(conn)
 
@@ -353,6 +375,8 @@ def build_board(conn):
                 "status": r["status"],
                 "prerequisites": [ref(p) for p in prereqs[r["id"]]],
                 "dependents": [ref(d) for d in dependents[r["id"]]],
+                # {task id: reason} for every task that can't be added as a prerequisite.
+                "linkBlocks": link_blocks[r["id"]],
                 "pendingCount": len(pending),
                 "blocked": bool(pending),
                 "stateText": state_text(r, pending, names),
@@ -489,24 +513,39 @@ def insert_tasks(conn, tasks, id_map):
     )
 
 
-def prerequisite_problem(conn, task_id, prereqs, status):
-    """(message, http status) if `prereqs` can't be the prerequisites of `task_id`, else None."""
-    by_id = {r["id"]: r for r in conn.execute("SELECT id, title, status FROM tasks")}
-    missing = [p for p in prereqs if p not in by_id]
-    if missing:
-        return f"Unknown prerequisite: {', '.join(missing)}.", 422
-    if task_id in prereqs:
-        return "A task cannot depend on itself.", 422
-    # Tasks that (directly or indirectly) depend on task_id can't become its prerequisites.
-    dependents = {}
-    for r in conn.execute("SELECT task_id, prerequisite_id FROM task_dependencies"):
-        dependents.setdefault(r["prerequisite_id"], []).append(r["task_id"])
+def downstream_of(dependents, task_id):
+    """Every task that (directly or indirectly) depends on task_id. dependents: {id: [ids]}."""
     downstream, stack = set(), [task_id]
     while stack:
         for d in dependents.get(stack.pop(), []):
             if d not in downstream:
                 downstream.add(d)
                 stack.append(d)
+    return downstream
+
+
+def prerequisite_problem(conn, task_id, prereqs, status):
+    """(message, http status) if `prereqs` can't be the prerequisites of `task_id`, else None."""
+    by_id = {r["id"]: r for r in conn.execute("SELECT id, title, status FROM tasks")}
+    dependents = {}
+    for r in conn.execute("SELECT task_id, prerequisite_id FROM task_dependencies"):
+        dependents.setdefault(r["prerequisite_id"], []).append(r["task_id"])
+    return prerequisites_rule(by_id, downstream_of(dependents, task_id), task_id, prereqs, status)
+
+
+def prerequisites_rule(by_id, downstream, task_id, prereqs, status):
+    """The dependency rules for one task's prerequisite list, without the database.
+
+    by_id: {id: row with title and status}; downstream: downstream_of(task_id).
+    Used when saving (prerequisite_problem) and for the Dependency Graph's
+    linkBlocks, so the graph refuses exactly what saving would refuse.
+    """
+    missing = [p for p in prereqs if p not in by_id]
+    if missing:
+        return f"Unknown prerequisite: {', '.join(missing)}.", 422
+    if task_id in prereqs:
+        return "A task cannot depend on itself.", 422
+    # Tasks that (directly or indirectly) depend on task_id can't become its prerequisites.
     loops = [p for p in prereqs if p in downstream]
     if loops:
         return f"Circular dependency: {titles([by_id[p] for p in loops])} already depends on this task.", 422
@@ -1155,22 +1194,46 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             reply=result.get("reply"),
         )
 
-    @app.post("/api/suggestions/accept")
-    def accept_suggestions():
-        """Validate the previewed batch and save tasks + dependencies together."""
+    def invalid_batch(reason):
+        return SuggestionError("invalid_batch", f"The task list is invalid: {reason}.", 400)
+
+    @app.post("/api/suggestions/check")
+    def check_suggestions():
+        """Check a preview while it is edited: {tasks, selected} -> {issues, warnings}.
+
+        Read-only. The same rules run again when the batch is accepted, so the
+        browser shows exactly what saving would say.
+        """
         body = request.get_json(silent=True) or {}
-
-        def invalid(reason):
-            return SuggestionError("invalid_batch", f"The task list is invalid: {reason}.", 400)
-
         try:
-            tasks = ai_suggest.normalize_tasks(body.get("tasks"), error=invalid)
+            result = ai_suggest.select_batch(
+                body.get("tasks"), body.get("selected"), existing_titles(), error=invalid_batch
+            )
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
+        return jsonify(issues=result["issues"], warnings=result["warnings"])
 
+    @app.post("/api/suggestions/accept")
+    def accept_suggestions():
+        """Validate the previewed batch and save tasks + dependencies together.
+
+        Body: {tasks, selected}: the whole preview and the ticked ids (checked
+        like /api/suggestions/check), or just {tasks}: exactly the tasks to save.
+        """
+        body = request.get_json(silent=True) or {}
         conn = db()
         titles_by_id = existing_titles()
-        problems = ai_suggest.validate_batch(tasks, titles_by_id)
+        try:
+            if "selected" in body:
+                result = ai_suggest.select_batch(body.get("tasks"), body["selected"], titles_by_id, error=invalid_batch)
+                tasks, problems = result["tasks"], result["issues"]
+                if not tasks:
+                    raise invalid_batch("select at least one task")
+            else:
+                tasks = ai_suggest.normalize_tasks(body.get("tasks"), error=invalid_batch)
+                problems = ai_suggest.validate_batch(tasks, titles_by_id)
+        except SuggestionError as e:
+            return jsonify(e.to_json()), e.http_status
         if problems:
             return (
                 jsonify(

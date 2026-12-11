@@ -569,16 +569,18 @@ def normalize_work(value):
     return {"hours": hours, "difficulty": difficulty, "reason": reason, "source": source}
 
 
-def normalize_tasks(items, error=_bad_format):
+def normalize_tasks(items, error=_bad_format, require_title=True, max_tasks=MAX_TASKS):
     """Check the shape of a candidate batch and return clean dicts.
 
     Used for the model's reply and again for the batch the browser sends back.
-    `error(reason)` builds the exception to raise.
+    `error(reason)` builds the exception to raise. With require_title=False a
+    blank title becomes "" (the preview is still being edited; select_batch
+    reports it as a problem instead).
     """
     if not isinstance(items, list) or not items:
         raise error('"tasks" must be a non-empty list')
-    if len(items) > MAX_TASKS:
-        raise error(f"at most {MAX_TASKS} tasks are allowed, got {len(items)}")
+    if len(items) > max_tasks:
+        raise error(f"at most {max_tasks} tasks are allowed, got {len(items)}")
     clean, seen = [], set()
     for i, item in enumerate(items, 1):
         if not isinstance(item, dict):
@@ -593,7 +595,9 @@ def normalize_tasks(items, error=_bad_format):
             raise error(f'id "{tid}" is used more than once')
         seen.add(tid)
         title = item.get("title")
-        if not isinstance(title, str) or not title.strip():
+        if title is None and not require_title:
+            title = ""
+        if not isinstance(title, str) or (require_title and not title.strip()):
             raise error(f'task "{tid}" has no "title"')
         description = item.get("description") or ""
         if not isinstance(description, str):
@@ -715,11 +719,53 @@ def validate_batch(tasks, existing_titles):
                 problems.append(f'Prerequisite "{p}" of “{t["title"]}” does not exist.')
     cycle = find_cycle({t["id"]: [p for p in t["prerequisites"] if p in batch_ids] for t in tasks})
     if cycle:
-        path = " → ".join(f"“{by_id[c]['title']}”" for c in cycle)
+        path = " → ".join(f"“{by_id[c]['title'] or c}”" for c in cycle)
         problems.append(f"Circular dependency: {path}.")
     return problems
 
 
+MAX_PREVIEW_TASKS = 50  # a preview the user extended with "+ Add a task"
+
+
+def select_batch(items, selected, existing_titles, error=_bad_format):
+    """The tasks a person picked in the preview, checked as the batch to save.
+
+    items: every task in the preview, as edited (including unselected ones).
+    selected: the ids that are ticked. existing_titles: {task_id: title} of
+    tasks already on the board.
+
+    Returns {"tasks", "issues", "warnings"}:
+    - tasks: the selected tasks in preview order. A prerequisite from this
+      preview that is not selected is left out (the task won't wait for it).
+    - issues: problems that block adding (the same rules as saving).
+    - warnings: what changes but doesn't block, e.g. a dropped prerequisite.
+    Raises error(reason) for input that is not a preview at all.
+    """
+    tasks = normalize_tasks(items, error=error, require_title=False, max_tasks=MAX_PREVIEW_TASKS)
+    if not isinstance(selected, list) or not all(isinstance(s, str) for s in selected):
+        raise error('"selected" must be a list of task ids')
+    picked = {s.strip() for s in selected}
+    by_id = {t["id"]: t for t in tasks}
+    chosen, issues, warnings = [], [], []
+    for t in tasks:
+        if t["id"] not in picked:
+            continue
+        name = t["title"] or t["id"]
+        if not t["title"]:
+            issues.append(f"{t['id']} needs a title.")
+        kept = []
+        for p in t["prerequisites"]:
+            if p in by_id and p not in picked:
+                warnings.append(
+                    f"“{name}” will be added without waiting for “{by_id[p]['title'] or p}” (not selected)."
+                )
+            else:
+                kept.append(p)
+        chosen.append({**t, "prerequisites": kept})
+    if len(chosen) > MAX_TASKS:
+        issues.append(f"At most {MAX_TASKS} tasks can be added at once; {len(chosen)} are selected.")
+    issues += validate_batch(chosen, existing_titles)
+    return {"tasks": chosen, "issues": issues, "warnings": warnings}
 # ---------- models a key may use (AI settings dialog) ----------
 
 MODELS_TIMEOUT_SECONDS = 20

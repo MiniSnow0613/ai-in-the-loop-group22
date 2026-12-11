@@ -688,6 +688,94 @@ def test_settings_save_chosen_model_and_use_it(db, tmp_path):
     assert json.loads(captured[0].data)["model"] == "meta-llama/llama-4:free"
 
 
+
+# ---------- check: the preview's dependency check, done by the server ----------
+
+PREVIEW = [
+    {"id": "T1", "title": "Collect", "prerequisites": []},
+    {"id": "T2", "title": "Train", "prerequisites": ["T1", "example-update-dataset"]},
+    {"id": "T3", "title": "Evaluate", "prerequisites": ["T2"]},
+]
+
+
+def check(client, tasks, selected):
+    return client.post("/api/suggestions/check", json={"tasks": tasks, "selected": selected})
+
+
+def test_check_writes_nothing_and_accepts_good_selection(db):
+    client = client_for(db, FakeSuggester())
+    before = snapshot(db)
+    resp = check(client, PREVIEW, ["T1", "T2", "T3"])
+    assert resp.status_code == 200
+    assert resp.get_json() == {"issues": [], "warnings": []}
+    assert snapshot(db) == before
+
+
+def test_check_warns_about_unselected_prerequisite(db):
+    client = client_for(db, FakeSuggester())
+    body = check(client, PREVIEW, ["T2", "T3"]).get_json()
+    assert body["issues"] == []
+    assert body["warnings"] == ["“Train” will be added without waiting for “Collect” (not selected)."]
+
+
+@pytest.mark.parametrize(
+    "tasks, selected, expected",
+    [
+        ([{"id": "T1", "title": "  ", "prerequisites": []}], ["T1"], "T1 needs a title."),
+        ([{"id": "T1", "title": "A", "prerequisites": ["nope"]}], ["T1"], 'Prerequisite "nope" of “A” does not exist.'),
+        (
+            [{"id": "T1", "title": "A", "prerequisites": ["T2"]}, {"id": "T2", "title": "B", "prerequisites": ["T1"]}],
+            ["T1", "T2"],
+            "Circular dependency: “A” → “B” → “A”.",
+        ),
+        (
+            [{"id": f"T{i}", "title": f"Task {i}", "prerequisites": []} for i in range(ai_suggest.MAX_TASKS + 1)],
+            [f"T{i}" for i in range(ai_suggest.MAX_TASKS + 1)],
+            f"At most {ai_suggest.MAX_TASKS} tasks can be added at once",
+        ),
+    ],
+)
+def test_check_reports_blocking_issues(db, tasks, selected, expected):
+    body = check(client_for(db, FakeSuggester()), tasks, selected).get_json()
+    assert any(p.startswith(expected) for p in body["issues"]), body
+
+
+def test_check_ignores_problems_in_unselected_tasks(db):
+    tasks = [
+        {"id": "T1", "title": "A", "prerequisites": ["T2"]},
+        {"id": "T2", "title": "", "prerequisites": ["T1", "nope"]},
+    ]
+    body = check(client_for(db, FakeSuggester()), tasks, ["T1"]).get_json()
+    assert body["issues"] == []  # the cycle is broken by leaving T2 out
+    assert len(body["warnings"]) == 1
+
+
+@pytest.mark.parametrize("payload", [{}, {"tasks": PREVIEW}, {"tasks": PREVIEW, "selected": "T1"}, {"tasks": [], "selected": []}])
+def test_check_rejects_malformed_body(db, payload):
+    resp = client_for(db, FakeSuggester()).post("/api/suggestions/check", json=payload)
+    assert resp.status_code == 400 and resp.get_json()["code"] == "invalid_batch"
+
+
+def test_accept_with_selected_saves_only_selected_and_drops_their_prerequisites(db):
+    client = client_for(db, FakeSuggester())
+    resp = client.post("/api/suggestions/accept", json={"tasks": PREVIEW, "selected": ["T2", "T3"]})
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert set(data["idMap"]) == {"T2", "T3"}
+    train = by_title(data["board"], "Train")
+    assert [p["id"] for p in train["prerequisites"]] == ["example-update-dataset"]
+    assert not any(t["title"] == "Collect" for t in data["board"]["tasks"])
+
+
+def test_accept_with_selected_rejects_what_check_reports(db):
+    client = client_for(db, FakeSuggester())
+    before = snapshot(db)
+    tasks = [{"id": "T1", "title": "", "prerequisites": []}]
+    issues = check(client, tasks, ["T1"]).get_json()["issues"]
+    resp = client.post("/api/suggestions/accept", json={"tasks": tasks, "selected": ["T1"]})
+    assert resp.status_code == 422 and resp.get_json()["problems"] == issues
+    assert client.post("/api/suggestions/accept", json={"tasks": PREVIEW, "selected": []}).status_code == 400
+    assert snapshot(db) == before
 @pytest.mark.parametrize(
     "payload, code",
     [
