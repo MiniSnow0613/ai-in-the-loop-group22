@@ -5,12 +5,23 @@ import ai_suggest
 
 
 @pytest.fixture(autouse=True)
+def no_real_env_file(monkeypatch, tmp_path):
+    """The AI settings dialog writes backend/.env. Point every app at a temp file
+    instead, so no test can read or overwrite the developer's real keys."""
+    import app
+
+    monkeypatch.setattr(app, "LOCAL_ENV_PATH", tmp_path / "test.env")
+
+
+@pytest.fixture(autouse=True)
 def no_ai_keys(monkeypatch):
-    """Tests that use the default AiSuggester read os.environ. Drop the provider
-    keys so a key set in the developer's shell can't trigger real API calls
-    (for example the background GPU estimate after creating a task)."""
+    """The app reads AI settings only from the env file (a temp file in tests, see
+    no_real_env_file), never from os.environ. Drop the provider keys anyway, so a
+    key set in the developer's shell can't reach a test even if that changes."""
     for provider in ai_suggest.PROVIDERS.values():
         monkeypatch.delenv(provider.key_env, raising=False)
+        if provider.model_env:
+            monkeypatch.delenv(provider.model_env, raising=False)
     monkeypatch.delenv(ai_suggest.PROVIDER_ENV, raising=False)
     # No automatic backfill of AI estimates at app start-up; tests that want it ask for it.
     monkeypatch.setenv("BOARD_ESTIMATE_BACKLOG", "0")
