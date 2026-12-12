@@ -166,21 +166,19 @@ test("relatedIds stops on a dependency cycle", () => {
   assert.deepEqual([...down], ["b"]);
 });
 
-test("linkProblem allows a new link and explains the ones the backend would reject", () => {
+test("linkProblem reports the backend's linkBlocks and allows everything else", () => {
+  // The rules themselves are tested in backend/test_app.py (linkBlocks).
   const tasks = board([
     { id: "a", row: 1 },
     { id: "b", row: 2, pre: ["a"] },
-    { id: "c", row: 3, pre: ["b"] },
-    { id: "free", row: 1 },
-    { id: "finished", row: 1, status: "done" },
   ]);
-  assert.equal(linkProblem(tasks, "free", "c"), null);
-  assert.equal(linkProblem(tasks, "a", "c"), null); // a shortcut is allowed
-  assert.match(linkProblem(tasks, "c", "c"), /itself/);
+  tasks[0].linkBlocks = { a: "A task cannot depend on itself.", b: "Circular dependency." };
+  tasks[1].linkBlocks = { b: "A task cannot depend on itself.", a: "“b” already depends on “a”." };
+  assert.match(linkProblem(tasks, "b", "a"), /Circular/);
   assert.match(linkProblem(tasks, "a", "b"), /already depends/);
-  assert.match(linkProblem(tasks, "c", "a"), /Circular/); // a is upstream of c
-  assert.match(linkProblem(tasks, "free", "finished"), /completed/);
-  assert.equal(linkProblem(tasks, "finished", "free"), null);
+  assert.equal(linkProblem(tasks, "a", "missing"), "Unknown task.");
+  delete tasks[0].linkBlocks.b;
+  assert.equal(linkProblem(tasks, "b", "a"), null);
 });
 
 test("prerequisitesWith returns the full new list for one task", () => {

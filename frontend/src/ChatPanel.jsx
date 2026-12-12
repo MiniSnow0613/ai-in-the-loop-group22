@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { acceptSuggestions, fetchAiStatus, requestSuggestions } from "./api.js";
+import { acceptSuggestions, checkSuggestions, fetchAiStatus, requestSuggestions } from "./api.js";
+import AiSettings from "./AiSettings.jsx";
 import PrereqPicker from "./PrereqPicker.jsx";
 import { starText } from "./workload.js";
 import { StarPicker } from "./WorkloadSection.jsx";
@@ -21,62 +22,58 @@ const MAX_DESCRIPTION = 500;
 
 const DRAG_TYPE = "application/x-suggestion";
 
-/** One cycle among `tasks` as a list of ids (first repeated at the end), or null. */
-function findCycle(tasks) {
-  const deps = new Map(tasks.map((t) => [t.id, t.prerequisites.filter((p) => tasks.some((x) => x.id === p))]));
-  const state = new Map();
-  const stack = [];
-  const visit = (id) => {
-    state.set(id, "visiting");
-    stack.push(id);
-    for (const d of deps.get(id)) {
-      if (state.get(d) === "visiting") return [...stack.slice(stack.indexOf(d)), d];
-      if (!state.has(d)) {
-        const found = visit(d);
-        if (found) return found;
-      }
-    }
-    stack.pop();
-    state.set(id, "done");
-    return null;
-  };
-  for (const id of deps.keys()) {
-    if (!state.has(id)) {
-      const found = visit(id);
-      if (found) return found;
-    }
-  }
-  return null;
-}
+const CHECK_DELAY_MS = 250;
+const NO_PROBLEMS = { issues: [], warnings: [] };
+
+/** The preview as the server receives it (check and accept use the same body). */
+const previewBody = (tasks) =>
+  tasks.map(({ id, title, description, prerequisites, gpu, work }) => ({
+    id,
+    title,
+    description,
+    prerequisites,
+    ...(gpu ? { gpu } : {}),
+    ...(work ? { work } : {}),
+  }));
 
 /**
- * Check the selected tasks. `issues` block adding (the server would reject them);
- * `warnings` don't: a prerequisite from this suggestion that is not selected is
- * simply left out when the tasks are added.
+ * The server's check of the selected tasks (POST /api/suggestions/check, the
+ * same rules as adding them), re-run shortly after each edit. `issues` block
+ * adding; `warnings` don't (e.g. a prerequisite that is not selected is left
+ * out). The browser has no dependency rules of its own. `initial` is the check
+ * that came with the suggestion, so the first view needs no extra wait.
  */
-function checkSelection(chosen, tasks, boardIds) {
-  const issues = [];
-  const warnings = [];
-  const chosenIds = new Set(chosen.map((t) => t.id));
-  const batch = new Map(tasks.map((t) => [t.id, t]));
-  for (const t of chosen) {
-    const name = t.title || t.id;
-    if (!t.title.trim()) issues.push(`${t.id} needs a title.`);
-    for (const p of t.prerequisites) {
-      if (chosenIds.has(p) || boardIds.has(p)) continue;
-      if (batch.has(p)) {
-        warnings.push(`“${name}” will be added without waiting for “${batch.get(p).title || p}” (not selected).`);
-      } else {
-        issues.push(`Prerequisite "${p}" of “${name}” does not exist. Remove it in Edit.`);
-      }
+function useSelectionCheck(tasks, selected, active, initial) {
+  const [result, setResult] = useState(initial || NO_PROBLEMS);
+  const [error, setError] = useState(null);
+  const body = JSON.stringify([previewBody(tasks), selected]);
+
+  useEffect(() => {
+    if (!active || tasks.length === 0 || selected.length === 0) {
+      setResult(NO_PROBLEMS);
+      setError(null);
+      return undefined;
     }
-  }
-  const cycle = findCycle(chosen);
-  if (cycle) {
-    const byId = new Map(chosen.map((t) => [t.id, t]));
-    issues.push(`Circular dependency: ${cycle.map((id) => `“${byId.get(id).title || id}”`).join(" → ")}.`);
-  }
-  return { issues, warnings };
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      checkSuggestions(previewBody(tasks), selected, { signal: controller.signal })
+        .then((r) => {
+          setResult({ issues: r.issues, warnings: r.warnings });
+          setError(null);
+        })
+        .catch((err) => {
+          if (!controller.signal.aborted) setError(err.message);
+        });
+    }, CHECK_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+    // `body` stands for tasks + selected; re-check only when they really change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [body, active]);
+
+  return { ...result, error };
 }
 
 /** GPU need of a candidate: the AI's estimate (marked) or the person's edit. */
@@ -326,7 +323,8 @@ function SuggestionMessage({ msg, boardTasks, onAccept, onDiscard, onUpdate }) {
   const actionable = state === "pending" || state === "failed";
   const boardIds = new Set(boardTasks.map((t) => t.id));
   const chosen = tasks.filter((t) => selected.includes(t.id));
-  const { issues, warnings } = actionable ? checkSelection(chosen, tasks, boardIds) : { issues: [], warnings: [] };
+  const check = useSelectionCheck(tasks, selected, actionable, msg.suggestion.initialCheck);
+  const { issues, warnings } = actionable ? check : NO_PROBLEMS;
   const [dragId, setDragId] = useState(null);
 
   // Selection is free: ticking or unticking one task never changes another.
@@ -457,6 +455,11 @@ function SuggestionMessage({ msg, boardTasks, onAccept, onDiscard, onUpdate }) {
           </ul>
         </div>
       )}
+      {actionable && check.error && (
+        <p className="msg-error-inline" role="alert">
+          Could not check the selected tasks: {check.error} They are checked again when you add them.
+        </p>
+      )}
       {error && (
         <p className="msg-error-inline" role="alert">
           {error}
@@ -490,7 +493,7 @@ function SuggestionMessage({ msg, boardTasks, onAccept, onDiscard, onUpdate }) {
 
 /**
  * AI assistant sidebar. The user describes upcoming work; Flask asks the
- * provider chosen by AI_PROVIDER (OpenRouter or Groq) for candidate tasks. The
+ * provider picked in AI settings (OpenRouter or Groq) for candidate tasks. The
  * user can pick, edit and add tasks in the preview; only the selected ones are
  * added to the Task Pool, after the user confirms. Errors stay in this panel so
  * the board keeps working.
@@ -502,6 +505,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const nextId = useRef(1);
   const logRef = useRef(null);
 
@@ -560,6 +564,8 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
             work: work || null,
           })),
           selected: data.tasks.map((t) => t.id),
+          // The server already checked the batch as suggested (all selected).
+          initialCheck: { issues: data.issues || [], warnings: [] },
           editing: [],
           source,
           state: "pending",
@@ -576,21 +582,10 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
     const { tasks, selected } = msg.suggestion;
     updateSuggestion(msg.id, { state: "adding", error: null });
     try {
-      // Send the selected tasks as edited, in the previewed order. Prerequisites
-      // from this suggestion that were not selected are dropped (shown as a
-      // heads-up in the preview). The server validates the rest again.
-      const batchIds = new Set(tasks.map((t) => t.id));
-      const chosen = tasks
-        .filter((t) => selected.includes(t.id))
-        .map(({ id, title, description, prerequisites, gpu, work }) => ({
-          id,
-          title,
-          description,
-          prerequisites: prerequisites.filter((p) => !batchIds.has(p) || selected.includes(p)),
-          ...(gpu ? { gpu } : {}),
-          ...(work ? { work } : {}),
-        }));
-      const data = await acceptSuggestions(chosen);
+      // Send the whole preview as edited, in order, plus the ticked ids. The
+      // server picks the selected tasks, drops prerequisites that were not
+      // selected (shown as a heads-up in the preview) and validates the rest.
+      const data = await acceptSuggestions(previewBody(tasks), selected);
       updateSuggestion(msg.id, { state: "added", editing: [] });
       push({
         role: "info",
@@ -619,19 +614,36 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
     <aside className="panel chat" aria-label="AI assistant">
       <div className="panel-head">
         <h2>AI Assistant</h2>
-        <span className={`status ${pill.kind}`} data-testid="ai-status" title="AI provider and model (set by AI_PROVIDER)">
+        <span className={`status ${pill.kind}`} data-testid="ai-status" title="AI provider and model">
           <i className="dot" aria-hidden="true" />
           {pill.text}
         </span>
+        <button
+          type="button"
+          className="btn ai-settings-btn"
+          aria-haspopup="dialog"
+          disabled={!status || Boolean(status.fetchError)}
+          onClick={() => setSettingsOpen(true)}
+        >
+          AI settings
+        </button>
       </div>
+      {settingsOpen && (
+        <AiSettings
+          status={status}
+          onSaved={(next) => {
+            setStatus(next);
+            push({ role: "info", text: `AI settings saved. Using ${next.providerName} · ${next.model}.` });
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       <div className="chat-messages" role="log" aria-live="polite" ref={logRef}>
         <div className="msg system">
           <strong>Plan work with AI</strong>
           <p>
-            Describe the machine learning experiment work coming up. The assistant suggests candidate tasks with their
-            prerequisites. Pick the ones you want, edit them if needed, then add them to the Task Pool
-            and drag the cards onto the Timeline.
+            Describe upcoming work. Review suggested tasks and prerequisites, then add them to the Task Pool.
           </p>
           {providerLabel && (
             <p className="provider-line" data-testid="ai-provider">
@@ -643,9 +655,11 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
           <div className="msg error" role="alert">
             <strong>API key missing</strong>
             <p>
-              The assistant is set to use {status.providerName}. Set <code>{status.keyEnv}</code> in
-              the PowerShell window that starts Flask, then restart the server. The Timeline and Task
-              Pool keep working without it.
+              The assistant is set to use {status.providerName}.{" "}
+              {status.canEdit
+                ? "Open AI settings and paste the API key."
+                : "Ask the person running the server to add the API key in AI settings."}{" "}
+              The Timeline and Task Pool keep working without it.
             </p>
           </div>
         )}
@@ -706,7 +720,7 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
         })}
         {sending && (
           <div className="msg system">
-            Asking {status?.providerName || "the model"}… this can take a little while.
+            Asking {status?.providerName || "the model"}…
           </div>
         )}
       </div>
@@ -731,9 +745,9 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
           }}
           placeholder={
             configured
-              ? "Describe the upcoming work… (Enter to send, Shift+Enter for a new line)"
+              ? "Describe upcoming work… (Enter to send, Shift+Enter for newline)"
               : status?.keyEnv
-                ? `Set ${status.keyEnv} to enable the assistant`
+                ? "Add an API key in AI settings to enable the assistant"
                 : "The AI assistant is not available"
           }
           disabled={!configured || sending}

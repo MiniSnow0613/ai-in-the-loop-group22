@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { daysBetween, formatPlanned, isScheduled } from "./dates.js";
+import DetailSection from "./DetailSection.jsx";
 import { ISSUE_LABEL, issueKind, shownIssues } from "./scheduleIssues.js";
 import "./WeekTimeline.css"; // the .schedule-* styles
 
@@ -74,10 +75,28 @@ export default function ScheduleSection({ task, members, onSaveTask }) {
   };
 
   const days = scheduled ? daysBetween(task.plannedStart, task.plannedEnd) + 1 : 0;
+  const hasError = issues.some((i) => issueKind(i) === "error");
+  const summary =
+    issues.length > 0
+      ? hasError
+        ? "Conflict"
+        : "Warning"
+      : scheduled
+        ? `${formatPlanned(task.plannedStart, task.plannedEnd)} (${days}d)`
+        : "Not scheduled";
+  const summaryTone =
+    issues.length > 0 ? (hasError ? "danger" : "warn") : scheduled ? "mono" : "muted";
 
   return (
-    <section className="related-section schedule-section" aria-label="Scheduling">
-      <h4>Scheduling</h4>
+    <DetailSection
+      title="Scheduling"
+      summary={summary}
+      summaryTone={summaryTone}
+      forceOpen={issues.length > 0 || editing}
+      resetKey={task.id}
+      sectionClass="schedule-section"
+      ariaLabel="Scheduling"
+    >
       {!editing && (
         <>
           <p data-testid="schedule-summary">
@@ -156,6 +175,6 @@ export default function ScheduleSection({ task, members, onSaveTask }) {
           )}
         </div>
       )}
-    </section>
+    </DetailSection>
   );
 }
