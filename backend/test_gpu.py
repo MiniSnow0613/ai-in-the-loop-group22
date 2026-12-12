@@ -305,7 +305,7 @@ def test_demo_board_has_two_gpus_and_reset_clears_bookings(tmp_path):
     c = create_app(db).test_client()
     gpus = schedule(c)["gpus"]
     assert [g["name"] for g in gpus] == ["lab-server / GPU 0", "lab-server / GPU 1"]
-    booking_id(book(c, gpus[0]["id"], f"{DAY}T08:00", f"{DAY}T10:00", task_id="demo-gpu-overlap"))
+    booking_id(book(c, gpus[0]["id"], f"{DAY}T08:00", f"{DAY}T10:00", task_id="demo-pilot-run"))
     seed_demo.build(db)
     data = schedule(create_app(db).test_client())
     assert len(data["gpus"]) == 2 and data["bookings"] == []

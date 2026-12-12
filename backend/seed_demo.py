@@ -8,13 +8,14 @@ inside the existing file, so a reset also works while the demo server is
 running (refresh the page afterwards). The main board (data/board.db) is
 never touched: the script refuses to write to it.
 
-The cards are demo development tasks from building this coordination tool;
-"Connect AI task suggestions" here is only a card on the board, not a real
-integration.
+The cards are an example machine learning experiment: training a Franka arm
+to set a table with the LeRobot framework. Data is collected in NVIDIA Isaac
+Sim in three versions, ACT and Diffusion Policy are trained on it, both are
+evaluated in Isaac Sim, and the results are compared.
 
-Scenario: "Integrate Chatbot into Task Pool" starts in the Task Pool and needs
-three independent prerequisites (A completed, B and C not yet), while D's GPU
-work runs on its own chain.
+Scenario: "Train ACT policy" starts in the Task Pool and needs the three
+datasets (A's is collected, B's and C's not yet), while D's pilot GPU run is
+on its own chain.
 """
 import argparse
 import sys
@@ -35,39 +36,50 @@ MEMBERS = [
 
 # id, title, assignee (None = Task Pool), status, prerequisite ids, description.
 TASKS = [
-    # A
-    ("demo-shared-timeline", "Build shared Timeline", "member-a", "done", [],
-     "Give all members one shared set of dependency levels and place cards by their prerequisites."),
-    ("demo-pool-ui", "Build Task Pool UI", "member-a", "done", ["demo-shared-timeline"],
-     "Show unassigned tasks in the Task Pool, grouped into Ready and Waiting for prerequisites."),
-    ("demo-manual-edit", "Add manual task editing", "member-a", "todo", ["demo-pool-ui"],
-     "Edit a task's name, description, and owner directly on the board."),
-    # B
-    ("demo-task-api", "Build shared task API", "member-b", "done", [],
-     "Provide a shared API to read the board and update task owners and status."),
-    ("demo-create-api", "Build task creation API", "member-b", "todo", ["demo-task-api"],
-     "Add an endpoint that creates tasks, validates the fields, and saves them to SQLite."),
-    # C
-    ("demo-ai-format", "Define AI task output format", "member-c", "done", [],
-     "Define the JSON fields the AI returns for each task: name, description, and prerequisites."),
-    ("demo-ai-suggest", "Connect AI task suggestions", "member-c", "todo", ["demo-ai-format"],
-     "Call the AI with the work a user describes in the Chatbot and return candidate tasks in the agreed format."),
-    # D: GPU work, independent of the Chatbot integration
-    ("demo-gpu-fields", "Design GPU booking fields", "member-d", "done", [],
-     "Decide the fields a GPU booking needs: GPU ID, start and end time, and owner."),
-    ("demo-gpu-overlap", "Implement GPU time-slot overlap check", "member-d", "todo", ["demo-gpu-fields"],
-     "When booking, check whether the time slot overlaps an existing booking on the same GPU."),
+    # A: simulation scene, dataset 1 and the evaluation script
+    ("demo-sim-scene", "Build Isaac Sim table-setting scene", "member-a", "done", [],
+     "Set up the Franka arm, the table and the tableware in NVIDIA Isaac Sim, with a scripted "
+     "demonstration of the table-setting task."),
+    ("demo-dataset-1", "Collect dataset 1: fixed start, noisy trajectory", "member-a", "done",
+     ["demo-sim-scene", "demo-traj-noise"],
+     "Record demonstrations in Isaac Sim with fixed initial positions and noise added to the arm "
+     "trajectory. Rendering the camera images needs a GPU."),
+    ("demo-eval-script", "Write Isaac Sim evaluation script", "member-a", "todo", ["demo-sim-scene"],
+     "Write the script that runs a trained policy in Isaac Sim and reports the success rate "
+     "of placing each piece of tableware."),
+    # B: randomized start positions and dataset 2
+    ("demo-random-start", "Add randomized start positions", "member-b", "done", ["demo-sim-scene"],
+     "Randomize the initial positions of the arm and the tableware at the start of each episode."),
+    ("demo-dataset-2", "Collect dataset 2: random start, clean trajectory", "member-b", "todo",
+     ["demo-random-start"],
+     "Record demonstrations with random initial positions and no trajectory noise. "
+     "Rendering the camera images needs a GPU."),
+    # C: trajectory noise and dataset 3
+    ("demo-traj-noise", "Add arm trajectory noise", "member-c", "done", ["demo-sim-scene"],
+     "Add configurable noise to the scripted arm trajectory."),
+    ("demo-dataset-3", "Collect dataset 3: random start, noisy trajectory", "member-c", "todo",
+     ["demo-random-start", "demo-traj-noise"],
+     "Record demonstrations with random initial positions and trajectory noise. "
+     "Rendering the camera images needs a GPU."),
+    # D: training setup, independent of data collection
+    ("demo-train-config", "Set up LeRobot training config", "member-d", "done", [],
+     "Prepare the LeRobot training configs for ACT and Diffusion Policy."),
+    ("demo-pilot-run", "Pilot run: time one epoch of ACT and Diffusion Policy", "member-d", "todo",
+     ["demo-train-config"],
+     "Train each policy for one epoch on a small sample to measure GPU memory and time per epoch, "
+     "then suggest the number of epochs and the GPU hours for full training."),
     # Task Pool (unassigned)
-    ("demo-integrate-chatbot", "Integrate Chatbot into Task Pool", None, "todo",
-     ["demo-pool-ui", "demo-create-api", "demo-ai-suggest"],
-     "Send the Chatbot's candidate tasks through the task creation API into the Task Pool, "
-     "so users can drag them onto the Timeline."),
-    ("demo-prereq-select", "Add prerequisite picker", None, "todo", ["demo-create-api"],
-     "Let users pick prerequisites from a menu when creating or editing a task."),
-    ("demo-prompt-tests", "Write 10 prompt test cases", None, "todo", ["demo-ai-suggest"],
-     "Prepare 10 work descriptions and check whether the AI's candidate tasks make sense."),
-    ("demo-gpu-conflict-tests", "Test and document GPU conflict cases", None, "todo", ["demo-gpu-overlap"],
-     "Simulate overlapping bookings and boundary times, and record how the system handles them."),
+    ("demo-train-act", "Train ACT policy", None, "todo",
+     ["demo-dataset-1", "demo-dataset-2", "demo-dataset-3"],
+     "Train ACT on each of the three datasets with LeRobot."),
+    ("demo-train-dp", "Train Diffusion Policy", None, "todo",
+     ["demo-dataset-1", "demo-dataset-2", "demo-dataset-3"],
+     "Train Diffusion Policy on each of the three datasets with LeRobot."),
+    ("demo-evaluate", "Evaluate policies in Isaac Sim", None, "todo",
+     ["demo-train-act", "demo-train-dp", "demo-eval-script"],
+     "Run the evaluation script in Isaac Sim for every trained policy and dataset."),
+    ("demo-analyze", "Analyze results and propose improvements", None, "todo", ["demo-evaluate"],
+     "Compare the success rates across datasets and policies, and propose what to change next."),
 ]
 
 # GPUs on the GPU schedule tab. No bookings: they depend on the date of the demo.
@@ -81,15 +93,15 @@ GPUS = [
 # the week the demo is built (0 = that Monday), plus estimated human work hours.
 # Finished work is in the past; the four Task Pool cards have no dates.
 PLAN = {
-    "demo-shared-timeline": (-7, -5, 12),
-    "demo-pool-ui": (-4, -2, 10),
-    "demo-manual-edit": (1, 2, 8),
-    "demo-task-api": (-6, -4, 10),
-    "demo-create-api": (0, 2, 12),
-    "demo-ai-format": (-5, -3, 6),
-    "demo-ai-suggest": (0, 3, 16),
-    "demo-gpu-fields": (-4, -3, 4),
-    "demo-gpu-overlap": (1, 3, 10),
+    "demo-sim-scene": (-7, -6, 12),
+    "demo-dataset-1": (-3, -2, 8),
+    "demo-eval-script": (1, 3, 12),
+    "demo-random-start": (-5, -4, 6),
+    "demo-dataset-2": (0, 2, 8),
+    "demo-traj-noise": (-5, -4, 6),
+    "demo-dataset-3": (0, 3, 8),
+    "demo-train-config": (-5, -3, 6),
+    "demo-pilot-run": (1, 2, 4),
 }
 
 

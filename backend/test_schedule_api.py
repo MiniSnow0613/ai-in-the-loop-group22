@@ -287,7 +287,7 @@ def test_demo_seed_is_scheduled_without_conflicts(tmp_path):
     errors = [i for t in board["tasks"] for i in t["scheduleIssues"] if i["severity"] == "error"]
     assert errors == []
     unscheduled = {t["title"] for t in board["tasks"] if not t["scheduled"]}
-    assert unscheduled == {"Integrate Chatbot into Task Pool", "Add prerequisite picker",
-                           "Write 10 prompt test cases", "Test and document GPU conflict cases"}
-    ai = task(board, "demo-ai-suggest")
-    assert (ai["plannedStart"], ai["plannedEnd"]) == ("2026-11-23", "2026-11-26")  # Mon-Thu of that week
+    assert unscheduled == {"Train ACT policy", "Train Diffusion Policy",
+                           "Evaluate policies in Isaac Sim", "Analyze results and propose improvements"}
+    ds3 = task(board, "demo-dataset-3")
+    assert (ds3["plannedStart"], ds3["plannedEnd"]) == ("2026-11-23", "2026-11-26")  # Mon-Thu of that week

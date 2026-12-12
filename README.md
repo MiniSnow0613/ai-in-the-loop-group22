@@ -79,7 +79,7 @@ cd ..
 .\backend\.venv\Scripts\python.exe backend\seed_demo.py
 ```
 
-成功時會顯示 `Demo board rebuilt: ...\backend\data\board_demo.db (4 members, 13 tasks)`。Demo 看板有 4 位成員、13 張排在本週前後的任務卡，以及 2 張 GPU。之後隨時再執行一次同一個指令，就能把 Demo 重設回這個初始狀態。
+成功時會顯示 `Demo board rebuilt: ...\backend\data\board_demo.db (4 members, 13 tasks)`。Demo 看板有 4 位成員、2 張 GPU，以及一個範例實驗的 13 張任務卡：用 LeRobot 訓練 Franka 機器手臂擺放餐具。流程是先在 NVIDIA Isaac Sim 蒐集三種版本的資料，接著訓練 ACT 和 Diffusion Policy，再到 Isaac Sim 評估，最後分析結果。已完成的任務排在上週，進行中的排在本週，後面的訓練、評估和分析還在 Task Pool。之後隨時再執行一次同一個指令，就能把 Demo 重設回這個初始狀態。
 
 如果想從空白的看板開始（同樣的 4 位成員和 2 張 GPU，但沒有任務），改用：
 
@@ -144,19 +144,19 @@ API key 只能在網頁的 **AI settings** 設定。`$env:GROQ_API_KEY` 這類�
 
 **排程規則**：Timeline 每位成員一欄、每列是一天，一次顯示從星期一開始的 7 天。有計畫開始和結束日期的任務才會排在 Timeline 上，其他任務（包括已有負責人的）都在 Task Pool。請先試日期（步驟 1–4）再試完成狀態（步驟 5–6），因為已完成的前置任務就不再限制日期。
 
-1. 在 Task Pool 找到 `Integrate Chatbot into Task Pool`，它顯示 `Waiting for 2 prerequisites`。
-2. 把它拖到 **Member A 本週星期四**。會被拒絕並顯示 `Not saved.` 開頭的訊息，因為前置任務 `Connect AI task suggestions` 在星期四結束，後續任務必須在隔天以後開始。卡片留在 Task Pool。
+1. 在 Task Pool 找到 `Train ACT policy`。它需要三份資料，Member A 的 dataset 1 已經完成，所以顯示 `Waiting for 2 prerequisites`。
+2. 把它拖到 **Member A 本週星期四**。會被拒絕並顯示 `Not saved.` 開頭的訊息，因為前置任務 `Collect dataset 3: random start, noisy trajectory` 在星期四結束，後續任務必須在隔天以後開始。卡片留在 Task Pool。
 3. 改拖到 **Member A 星期五**，就能儲存，按 F5 後卡片仍在。拖曳卡片的上緣或下緣可以調整日期；點開卡片在 Scheduling 區塊按 **Edit schedule** 也能修改。
-4. 把 `Add prerequisite picker` 也拖到 Member A 星期五。會顯示 `Saved with warnings`：同一人日期重疊只會警告，不會擋下。
-5. 點開 Member B 的 `Build task creation API`，按 **Mark as completed**。整合卡改成只等待 Member C。
-6. 點開 Member C 的 `Connect AI task suggestions`，按 **Mark as completed**。整合卡變成 `Ready`。標為完成不會移動任何卡片。
+4. 把 `Train Diffusion Policy` 也拖到 Member A 星期五。會顯示 `Saved with warnings`：同一人日期重疊只會警告，不會擋下。
+5. 點開 Member B 的 `Collect dataset 2: random start, clean trajectory`，按 **Mark as completed**。`Train ACT policy` 改成只等待 Member C。
+6. 點開 Member C 的 `Collect dataset 3: random start, noisy trajectory`，按 **Mark as completed**。`Train ACT policy` 變成 `Ready`。標為完成不會移動任何卡片。
 7. 把 Timeline 上的卡拖回 Task Pool，只會清除計畫日期，負責人和前置任務都會保留。
 
 **工時與難度**：每張卡顯示預估人力工時和 1–5 顆星的難度，成員名稱下方顯示這位成員本週的總工時。點開卡片在 Workload 區塊可以修改。設定 key 後，AI 會自動估計並標示紫色的 `AI estimate`，按 Confirm 採用或 Edit 修改。工時只是估計，不會改變日期，也和 GPU 時數分開計算。
 
 **GPU 預約**：
 
-1. 點開 Member D 的 `Implement GPU time-slot overlap check`，在 GPU 區塊按 **Needs a GPU**，時數填 4 後儲存。
+1. 點開 Member D 的 `Pilot run: time one epoch of ACT and Diffusion Policy`，在 GPU 區塊按 **Needs a GPU**，時數填 4 後儲存。
 2. 按 **Schedule on GPU**，畫面切到 **GPU schedule** 分頁並放好一個 4 小時的時段，可以拖曳調整，按 Book 預約。
 3. 在同一張 GPU 上和這筆預約重疊的位置再新增一筆，會顯示紅色的 `Overlaps` 且無法預約；按 **Use earliest free slot** 會改到最早的空檔。
 4. 點一筆預約可以 **Start job**，結束後按 **Mark finished**。

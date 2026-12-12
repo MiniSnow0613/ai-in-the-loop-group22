@@ -184,66 +184,72 @@ def demo(tmp_path):
 
 def test_demo_integration_waits_for_all_prerequisites(demo):
     board = demo.get("/api/board").get_json()
-    integ = task(board, "demo-integrate-chatbot")
+    integ = task(board, "demo-train-act")
     assert integ["assigneeId"] is None
     assert [(p["title"], p["assigneeName"], p["status"]) for p in integ["prerequisites"]] == [
-        ("Build Task Pool UI", "Member A", "done"),
-        ("Build task creation API", "Member B", "todo"),
-        ("Connect AI task suggestions", "Member C", "todo"),
+        ("Collect dataset 1: fixed start, noisy trajectory", "Member A", "done"),
+        ("Collect dataset 2: random start, clean trajectory", "Member B", "todo"),
+        ("Collect dataset 3: random start, noisy trajectory", "Member C", "todo"),
     ]
     assert integ["pendingCount"] == 2 and integ["stateText"] == "Waiting for 2 prerequisites"
-    assert patch(demo, "demo-integrate-chatbot", status="done").status_code == 409
+    assert patch(demo, "demo-train-act", status="done").status_code == 409
 
-    # The three prerequisites can each start on their own.
-    for tid in ("demo-create-api", "demo-ai-suggest"):
+    # The two unfinished datasets can each start on their own.
+    for tid in ("demo-dataset-2", "demo-dataset-3"):
         assert task(board, tid)["stateText"] == "Ready"
-    assert "demo-integrate-chatbot" in ids(task(board, "demo-ai-suggest")["dependents"])
+    assert "demo-train-act" in ids(task(board, "demo-dataset-3")["dependents"])
 
-    board = patch(demo, "demo-create-api", status="done").get_json()
-    integ = task(board, "demo-integrate-chatbot")
+    board = patch(demo, "demo-dataset-2", status="done").get_json()
+    integ = task(board, "demo-train-act")
     assert integ["pendingCount"] == 1
-    assert integ["stateText"] == "Waiting for Member C: Connect AI task suggestions"
-    assert patch(demo, "demo-integrate-chatbot", status="done").status_code == 409
+    assert integ["stateText"] == "Waiting for Member C: Collect dataset 3: random start, noisy trajectory"
+    assert patch(demo, "demo-train-act", status="done").status_code == 409
 
-    board = patch(demo, "demo-ai-suggest", status="done").get_json()
-    integ = task(board, "demo-integrate-chatbot")
+    board = patch(demo, "demo-dataset-3", status="done").get_json()
+    integ = task(board, "demo-train-act")
     assert integ["blocked"] is False and integ["stateText"] == "Ready"
-    # D's GPU work is unrelated and still unfinished.
-    assert task(board, "demo-gpu-overlap")["status"] == "todo"
-    assert patch(demo, "demo-integrate-chatbot", status="done").status_code == 200
+    # D's pilot GPU run is unrelated and still unfinished.
+    assert task(board, "demo-pilot-run")["status"] == "todo"
+    assert patch(demo, "demo-train-act", status="done").status_code == 200
 
 
 def test_demo_rows_use_latest_prerequisite_and_stay_put(demo):
     rows = lambda: {t["id"]: t["row"] for t in demo.get("/api/board").get_json()["tasks"]}
     before = rows()
-    assert before["demo-integrate-chatbot"] == 1 + max(
-        before[p] for p in ("demo-pool-ui", "demo-create-api", "demo-ai-suggest")
+    assert before["demo-train-act"] == 1 + max(
+        before[p] for p in ("demo-dataset-1", "demo-dataset-2", "demo-dataset-3")
     )
-    patch(demo, "demo-create-api", status="done")
-    patch(demo, "demo-integrate-chatbot", assigneeId="member-d")
+    patch(demo, "demo-dataset-2", status="done")
+    patch(demo, "demo-train-act", assigneeId="member-d")
     assert rows() == before
 
 
 def test_reopen_blocked_by_any_done_dependent(demo):
-    patch(demo, "demo-create-api", status="done")
-    patch(demo, "demo-ai-suggest", status="done")
-    patch(demo, "demo-integrate-chatbot", status="done")
-    resp = patch(demo, "demo-pool-ui", status="todo")
-    assert resp.status_code == 409 and "Integrate Chatbot into Task Pool" in resp.get_json()["error"]
+    patch(demo, "demo-dataset-2", status="done")
+    patch(demo, "demo-dataset-3", status="done")
+    patch(demo, "demo-train-act", status="done")
+    resp = patch(demo, "demo-dataset-1", status="todo")
+    assert resp.status_code == 409 and "Train ACT policy" in resp.get_json()["error"]
 
 
 def test_english_waiting_text_and_errors(demo):
-    # Prerequisite moved back to the pool: no owner to name.
-    board = patch(demo, "demo-create-api", assigneeId=None).get_json()
-    assert task(board, "demo-prereq-select")["stateText"] == "Waiting for “Build task creation API”"
+    # Prerequisite in the Task Pool: no owner to name.
+    board = demo.get("/api/board").get_json()
+    assert task(board, "demo-analyze")["stateText"] == "Waiting for “Evaluate policies in Isaac Sim”"
+    # Last unfinished prerequisite moved back to the pool: no owner to name.
+    patch(demo, "demo-dataset-2", status="done")
+    board = patch(demo, "demo-dataset-3", assigneeId=None).get_json()
+    assert task(board, "demo-train-act")["stateText"] == (
+        "Waiting for “Collect dataset 3: random start, noisy trajectory”")
+    patch(demo, "demo-dataset-2", status="todo")
 
-    resp = patch(demo, "demo-integrate-chatbot", status="done")
+    resp = patch(demo, "demo-train-act", status="done")
     assert resp.status_code == 409
     assert resp.get_json()["error"] == (
         "Cannot complete this task yet. Unfinished prerequisites: "
-        "“Build task creation API”, “Connect AI task suggestions”."
+        "“Collect dataset 2: random start, clean trajectory”, “Collect dataset 3: random start, noisy trajectory”."
     )
-    assert patch(demo, "demo-pool-ui", assigneeId="nobody").get_json()["error"] == "Unknown member."
+    assert patch(demo, "demo-dataset-1", assigneeId="nobody").get_json()["error"] == "Unknown member."
 
 
 def test_demo_seed_layout_and_reset(tmp_path):
@@ -254,12 +260,12 @@ def test_demo_seed_layout_and_reset(tmp_path):
     assert [m["name"] for m in board["members"]] == ["Member A", "Member B", "Member C", "Member D"]
     assert len(board["tasks"]) == 13  # no example cards added by init_db
     pool = {t["title"] for t in board["tasks"] if t["assigneeId"] is None}
-    assert pool == {"Integrate Chatbot into Task Pool", "Add prerequisite picker",
-                    "Write 10 prompt test cases", "Test and document GPU conflict cases"}
+    assert pool == {"Train ACT policy", "Train Diffusion Policy",
+                    "Evaluate policies in Isaac Sim", "Analyze results and propose improvements"}
 
     # Change things, then reset: same starting point again.
-    patch(client, "demo-create-api", status="done")
-    patch(client, "demo-integrate-chatbot", assigneeId="member-b")
+    patch(client, "demo-dataset-2", status="done")
+    patch(client, "demo-train-act", assigneeId="member-b")
     seed_demo.build(db)
     assert create_app(db).test_client().get("/api/board").get_json() == board
 
