@@ -4,7 +4,7 @@ Cases for the prompts in [`backend/ai_suggest.py`](../backend/ai_suggest.py). Pa
 
 ## How to run
 
-Set the provider and key in the shell (see `docs/CP2_DEMO.md` section 4), or have them saved in `backend/.env`, then run:
+Save the provider and key in the board's **AI settings** (README step 6), which stores them in `backend/.env`, then run:
 
 ```powershell
 .\backend\.venv\Scripts\python.exe backend\run_prompt_cases.py

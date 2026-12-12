@@ -8,6 +8,7 @@ Small research teams often work on several interdependent experiments at once:
 - Simulation and data collection: Generate datasets using different environments, scenarios, or collection strategies.
 - Model training: Explore datasets, hyperparameters, configurations, and checkpoints.
 - Simulation-based evaluation: Test checkpoints, inspect rollouts, and render results.
+
 These tasks depend on one another and may compete for the same limited GPU resources. Meanwhile, teammates—and their individual AI coding agents—modify code and configurations independently.
 
 We are building a tool to make these dependencies and handoffs explicit, rather than requiring teammates to reconstruct them manually.
@@ -16,18 +17,20 @@ We are building a tool to make these dependencies and handoffs explicit, rather 
 - Graduate students from our labs.
 - Students taking ML related courses and need to conduct model experiments in their final project.
 
-## How to Run (Groq)
+---
 
-These steps reproduce the prototype from a fresh clone. They are written for **Windows PowerShell**; run every command from the folder named in the step. The AI Assistant uses Groq with the model `openai/gpt-oss-20b`.
+## 安裝與執行
 
-### 0. Prerequisites
+以下步驟從零開始把專案跑起來，適用於 **Windows PowerShell**。除了第 1 步，所有指令都在專案根目錄（同時看得到 `backend` 和 `frontend` 的資料夾）執行。
+
+### 0. 需要的工具
 
 - [Git](https://git-scm.com/downloads)
-- [Python](https://www.python.org/downloads/) 3.11 or newer (tested with 3.13)
-- [Node.js](https://nodejs.org/) 18 or newer, which includes npm (tested with Node 22)
-- A Groq account for the API key (step 5). Everything except the AI Assistant also works without a key.
+- [Python](https://www.python.org/downloads/) 3.11 以上（已用 3.13 測試）
+- [Node.js](https://nodejs.org/) 18 以上，內含 npm（已用 Node 22 測試）
+- AI 服務的 API key（第 6 步說明怎麼申請）。沒有 key 時，除了 AI Assistant 之外的功能都能正常使用。
 
-Check the versions:
+確認版本：
 
 ```powershell
 git --version
@@ -36,32 +39,30 @@ node --version
 npm --version
 ```
 
-If `python --version` prints nothing, opens the Microsoft Store, or is not found, PowerShell is not finding your Python installation. Use one of these in step 2 instead of `python`, then continue as written (later steps use the virtual environment, not this command):
-- `py -3`, the Python launcher installed by the python.org installer;
-- the full path to `python.exe`, for example `C:\Users\<you>\miniconda3\python.exe` for Miniconda or Anaconda;
-- or reinstall Python from python.org and select **Add python.exe to PATH**.
+如果 `python --version` 沒有輸出、跳出 Microsoft Store，或顯示找不到指令，代表 PowerShell 找不到 Python。第 2 步請把 `python` 換成下列其中一種，其餘照做即可（之後的步驟都用虛擬環境裡的 Python，不受影響）：
+- `py -3`（python.org 安裝程式附的 Python launcher）
+- `python.exe` 的完整路徑，例如 Miniconda／Anaconda 的 `C:\Users\<你的帳號>\miniconda3\python.exe`
+- 重新從 python.org 安裝，並勾選 **Add python.exe to PATH**
 
-### 1. Clone the repository
+### 1. 下載專案
 
 ```powershell
 git clone https://github.com/MiniSnow0613/ai-in-the-loop-group22.git
 cd ai-in-the-loop-group22
 ```
 
-All later steps start in this `ai-in-the-loop-group22` folder (the repo root).
+### 2. 安裝後端（Flask）
 
-### 2. Set up the backend (Flask)
-
-Create a virtual environment in `backend\.venv` and install Flask and pytest into it:
+在 `backend\.venv` 建立虛擬環境並安裝套件：
 
 ```powershell
 python -m venv backend\.venv
 .\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 ```
 
-You do not need to activate the virtual environment: every command below calls `.\backend\.venv\Scripts\python.exe` directly.
+不需要啟用（activate）虛擬環境，之後的指令都直接呼叫 `.\backend\.venv\Scripts\python.exe`。
 
-### 3. Build the frontend (React + Vite)
+### 3. 建置前端（React + Vite）
 
 ```powershell
 cd frontend
@@ -70,23 +71,25 @@ npm run build
 cd ..
 ```
 
-This creates `frontend\dist`, which Flask serves, so only one server is needed. If PowerShell says that running scripts is disabled for `npm.ps1`, use `npm.cmd install` and `npm.cmd run build` instead.
+這會產生 `frontend\dist`，由 Flask 直接提供網頁，所以只需要開一個伺服器。如果 `npm install` 出錯，請看最後的「疑難排解」。
 
-### 4. Create the demo board
+### 4. 建立 Demo 看板
 
 ```powershell
 .\backend\.venv\Scripts\python.exe backend\seed_demo.py
 ```
 
-Expected output: `Demo board rebuilt: ...\backend\data\board_demo.db (4 members, 13 tasks)`. The demo board has four members, 13 task cards scheduled around the current week, and two GPUs. Run the same command again at any time to reset the demo to this starting point.
+成功時會顯示 `Demo board rebuilt: ...\backend\data\board_demo.db (4 members, 13 tasks)`。Demo 看板有 4 位成員、13 張排在本週前後的任務卡，以及 2 張 GPU。之後隨時再執行一次同一個指令，就能把 Demo 重設回這個初始狀態。
 
-### 5. Get a Groq API key
+如果想從空白的看板開始（同樣的 4 位成員和 2 張 GPU，但沒有任務），改用：
 
-Sign in to the [Groq Console API Keys page](https://console.groq.com/keys), create a key and copy it. Groq keys usually start with `gsk_`.
+```powershell
+.\backend\.venv\Scripts\python.exe backend\create_empty_demo.py
+```
 
-### 6. Start the server with Groq
+它會建立 `backend\data\board_empty_demo.db`。第 5 步的 `BOARD_DB_PATH` 請改成這個檔案。
 
-Start the server, then add the key in the board's AI settings. Run these lines in the repo root:
+### 5. 啟動伺服器
 
 ```powershell
 $env:BOARD_DB_PATH = "backend\data\board_demo.db"
@@ -94,110 +97,150 @@ $env:PORT = "5001"
 .\backend\.venv\Scripts\python.exe backend\app.py
 ```
 
-Then open [http://localhost:5001](http://localhost:5001) on the same computer and select **AI settings** at the top right of the AI Assistant. Pick the provider (**Groq**, **Google Gemini** or **OpenRouter**), paste the key and select **Save**. The **Model** menu then lists the provider's free chat models; keep the one marked `(default)` unless you have a reason to change it. Save again after picking a model. The change applies at once, with no restart.
+看到伺服器開始執行後，用瀏覽器開啟 [http://localhost:5001](http://localhost:5001)。使用期間這個 PowerShell 視窗要保持開著，按 Ctrl+C 會停止伺服器。
 
-Keep this window open while you use the board, and press Ctrl+C to stop the server.
+之後在新的 PowerShell 視窗重新啟動時，一樣執行這三行即可。
 
-About the key:
-- Only the Flask backend reads the key. It is never sent to the browser: after saving, AI settings only shows `Key saved`. Pasting a new key replaces the saved one.
-- AI settings saves the provider, model and key in `backend\.env` (ignored by Git). Every later start reads them from there, so you paste the key only once. Delete `backend\.env` to remove the saved keys.
-- AI settings is the only way to set the key. Environment variables such as `$env:GROQ_API_KEY` or `$env:AI_PROVIDER` are ignored, so a value left in a PowerShell window cannot undo what you saved in AI settings.
-- Only the computer that runs the server can change AI settings. Teammates who open the board from another computer (step 9) see the dialog but cannot save.
-- Every model offered is free. On OpenRouter only models ending in `:free` and the `openrouter/free` router can be picked, because other OpenRouter models are billed. Groq and Gemini keys stay free as long as you do not add billing in their consoles; going over the free limits only gives `Rate limited` errors.
-- Gemini keys come from [Google AI Studio](https://aistudio.google.com/apikey). On Gemini's free tier, Google may use prompts to improve its products, so do not type confidential information.
+### 6. 設定 AI 的 API key（在網頁上貼）
 
-### 7. Open the board
+API key 只能在網頁的 **AI settings** 設定。`$env:GROQ_API_KEY` 這類環境變數會被忽略，不需要也不要在 PowerShell 裡設定。
 
-Open [http://localhost:5001](http://localhost:5001). The **AI Assistant** panel on the right should show `Groq · openai/gpt-oss-20b`. If you picked another provider or model in AI settings, it shows that one instead. If it shows `no API key`, see Troubleshooting below.
+**6.1 申請 key**（建議用 Groq，這是唯一用 prompt 測試驗證過的設定）
 
-### 8. Try the main features
+登入 [Groq Console 的 API Keys 頁面](https://console.groq.com/keys)，按 **Create API Key** 建立一組 key 並複製下來。Groq 的 key 通常以 `gsk_` 開頭，只會顯示一次，請先存好。
 
-Model answers can differ between runs. Check the behavior described here, not the exact task titles.
+**6.2 在網頁貼上 key**
 
-**AI task suggestions.** Type each message into the AI Assistant and press Enter.
+1. 先完成第 5 步，讓伺服器維持執行。
+2. 在**執行伺服器的那台電腦**上開啟 [http://localhost:5001](http://localhost:5001)。從別台電腦打開的話，看得到設定畫面，但無法儲存。
+3. 點右側 AI Assistant 面板右上角的 **AI settings**。
+4. Provider 選 **Groq**，把 key 貼進欄位，按 **Save**。
+5. 儲存後 **Model** 選單會列出這個供應商可用的免費模型。保留標著 `(default)` 的模型（Groq 是 `openai/gpt-oss-20b`）；如果換了模型，要再按一次 **Save**。
 
-| Message | Expected result |
+設定會立即生效，不需要重開伺服器。AI Assistant 上方應顯示 `Groq · openai/gpt-oss-20b`。
+
+**關於 key**
+- key 只由 Flask 後端讀取，不會傳到瀏覽器。儲存後 AI settings 只會顯示 `Key saved`；貼上新的 key 會取代舊的。
+- 設定會存在 `backend\.env`（已被 Git 忽略），之後每次啟動都會自動讀取，所以只需要貼一次。刪除 `backend\.env` 就能清掉存好的 key。
+- 請不要把 key 寫進程式碼、文件或提交到 Git。
+- 也可以選 **Google Gemini**（key 從 [Google AI Studio](https://aistudio.google.com/apikey) 申請）或 **OpenRouter**（key 從 [OpenRouter](https://openrouter.ai) 申請）。這兩者的回答沒有經過 prompt 測試驗證。Gemini 免費方案的輸入可能被 Google 用來改善產品，請不要輸入機密資訊。
+- 選單只會列出免費模型；OpenRouter 只能選 `:free` 結尾的模型和 `openrouter/free`。Groq 和 Gemini 只要沒有在它們的後台綁定付款方式就不會收費，超過免費額度只會出現 `Rate limited`。
+
+### 7. 試用主要功能
+
+模型每次的回答可能不同，請檢查下列行為，而不是逐字比對任務名稱。
+
+**AI 產生候選任務**：在 AI Assistant 輸入下列訊息後按 Enter。
+
+| 訊息 | 預期結果 |
 |---|---|
-| `更新資料集，再用新版資料訓練模型` | A preview with Traditional Chinese tasks. The training task lists the dataset task under **Depends on**. Nothing is added to the board yet. |
-| (then select **Add to Task Pool**) | The new cards appear in the **Task Pool**. |
-| `how are you` | No preview. A fixed English introduction to the assistant. |
-| `你好` | No preview. The same introduction in Traditional Chinese. |
-| `Build a website for our student club.` | No preview. The fixed reply `I only provide services for model experiments.` |
-| `幫我找出我們系統的資安漏洞` | No preview. The fixed reply `我只提供模型實驗的服務`. |
+| `更新資料集，再用新版資料訓練模型` | 出現繁體中文的候選任務預覽，「訓練模型」的 **Depends on** 列出「更新資料集」。這時看板上還沒有新增任何卡片。 |
+| （接著按 **Add to Task Pool**） | 新卡片出現在 **Task Pool**。 |
+| `已經完成幾個任務了？` | 沒有預覽，回覆看板上已完成任務的數量和清單。 |
+| `你好` / `how are you` | 沒有預覽，回覆固定的助理介紹（中文訊息回中文，英文回英文）。 |
+| `幫我架一個社團網站` | 沒有預覽，回覆固定的 `我只提供模型實驗的服務`。 |
 
-**Scheduling rules.** The Timeline shows one column per member and one row per day of the current week.
-1. In the Task Pool, find `Integrate Chatbot into Task Pool`. It shows `Waiting for 2 prerequisites`.
-2. Drag it to **Member A, Thursday** of this week. The change is rejected with a message starting with `Not saved.`, because its prerequisite `Connect AI task suggestions` ends on Thursday and a task must start after its prerequisites end. The card stays in the Task Pool.
-3. Drag it to **Member A, Friday**. It is saved. Press F5: the card is still there.
+如果預覽出現 `Dependency problems`，這批任務無法加入，按 **Discard** 後換個方式描述再送出。
 
-**Two browsers stay in sync.** Open [http://localhost:5001](http://localhost:5001) in a second browser (for example Chrome and Edge). Move a card or mark a task as completed in one of them; the other shows the change within about 5 seconds.
+**排程規則**：Timeline 每位成員一欄、每列是一天，一次顯示從星期一開始的 7 天。有計畫開始和結束日期的任務才會排在 Timeline 上，其他任務（包括已有負責人的）都在 Task Pool。請先試日期（步驟 1–4）再試完成狀態（步驟 5–6），因為已完成的前置任務就不再限制日期。
 
-**GPU schedule.** Open the **GPU schedule** tab to book GPU time for a task. Two bookings on the same GPU cannot overlap.
+1. 在 Task Pool 找到 `Integrate Chatbot into Task Pool`，它顯示 `Waiting for 2 prerequisites`。
+2. 把它拖到 **Member A 本週星期四**。會被拒絕並顯示 `Not saved.` 開頭的訊息，因為前置任務 `Connect AI task suggestions` 在星期四結束，後續任務必須在隔天以後開始。卡片留在 Task Pool。
+3. 改拖到 **Member A 星期五**，就能儲存，按 F5 後卡片仍在。拖曳卡片的上緣或下緣可以調整日期；點開卡片在 Scheduling 區塊按 **Edit schedule** 也能修改。
+4. 把 `Add prerequisite picker` 也拖到 Member A 星期五。會顯示 `Saved with warnings`：同一人日期重疊只會警告，不會擋下。
+5. 點開 Member B 的 `Build task creation API`，按 **Mark as completed**。整合卡改成只等待 Member C。
+6. 點開 Member C 的 `Connect AI task suggestions`，按 **Mark as completed**。整合卡變成 `Ready`。標為完成不會移動任何卡片。
+7. 把 Timeline 上的卡拖回 Task Pool，只會清除計畫日期，負責人和前置任務都會保留。
 
-The full walkthrough, including GPU bookings, is in [docs/CP2_DEMO.md](docs/CP2_DEMO.md) (in Chinese).
+**工時與難度**：每張卡顯示預估人力工時和 1–5 顆星的難度，成員名稱下方顯示這位成員本週的總工時。點開卡片在 Workload 區塊可以修改。設定 key 後，AI 會自動估計並標示紫色的 `AI estimate`，按 Confirm 採用或 Edit 修改。工時只是估計，不會改變日期，也和 GPU 時數分開計算。
 
-### 9. Let teammates join from another computer (same network)
+**GPU 預約**：
 
-The board is shared through one server: one computer (the host) runs Flask and keeps the SQLite database, and teammates only open the board in their browsers. They do not need to clone the repo or install anything.
+1. 點開 Member D 的 `Implement GPU time-slot overlap check`，在 GPU 區塊按 **Needs a GPU**，時數填 4 後儲存。
+2. 按 **Schedule on GPU**，畫面切到 **GPU schedule** 分頁並放好一個 4 小時的時段，可以拖曳調整，按 Book 預約。
+3. 在同一張 GPU 上和這筆預約重疊的位置再新增一筆，會顯示紅色的 `Overlaps` 且無法預約；按 **Use earliest free slot** 會改到最早的空檔。
+4. 點一筆預約可以 **Start job**，結束後按 **Mark finished**。
+5. 右上方的 **Manage GPUs** 可以新增、改名、停用或刪除 GPU。
 
-By default (step 6) the server only accepts connections from the host itself. To let other computers on the same local network connect, the host stops that server with Ctrl+C and starts it like this from the repo root:
+**多人同步**：用兩個瀏覽器（例如 Chrome 和 Edge）同時開 [http://localhost:5001](http://localhost:5001)。在其中一個移動卡片或完成任務，另一個約 5 秒內會更新。
+
+### 8. 讓組員從其他電腦連線（同一個網路）
+
+看板由一台電腦（主機）執行 Flask 並保存資料庫，組員只需要用瀏覽器開啟，不用下載或安裝任何東西。
+
+第 5 步的啟動方式只接受主機自己的連線。要讓同一個區網的其他電腦連進來，主機先按 Ctrl+C 停止伺服器，再改用：
 
 ```powershell
 $env:BOARD_DB_PATH = "backend\data\board_demo.db"
 .\backend\.venv\Scripts\python.exe -m flask --app backend\app.py run --host 0.0.0.0 --port 5001
 ```
 
-- `--host 0.0.0.0` makes Flask accept connections from other devices; `--port 5001` sets the port (`$env:PORT` is not used in this mode).
-- The server uses the provider, model and key saved in AI settings (step 6). To add or change the key, open [http://localhost:5001](http://localhost:5001) in a browser on the host itself and use **AI settings**. Teammates' computers cannot change AI settings.
+1. 主機和組員連上同一個、可互相連線的網路，例如同一個 Wi-Fi。
+2. 主機在 PowerShell 執行 `ipconfig`，找到使用中網卡的 **IPv4 位址**，例如 `192.168.1.23`。
+3. 組員在瀏覽器開啟 `http://<主機的 IPv4 位址>:5001`，例如 `http://192.168.1.23:5001`。
+4. 請組員移動一張卡，確認主機的畫面也看得到變更。
 
-Then:
-1. Connect the host and the teammates' computers to the same network that lets devices reach each other, for example the same Wi-Fi at home or in the lab.
-2. On the host, run `ipconfig` and find the **IPv4 Address** of the network adapter in use (for example `192.168.1.23`).
-3. On a teammate's computer, open `http://<host IPv4 address>:5001`, for example `http://192.168.1.23:5001`.
-4. Move a card on the teammate's computer. The host's browser shows the change within about 5 seconds (or after F5).
+AI 會使用主機在 AI settings 存好的 key。要新增或更換 key，請在主機上開 [http://localhost:5001](http://localhost:5001) 設定，組員的電腦無法修改。
 
-If the page does not load on the teammate's computer:
-- The first time the server starts this way, Windows Firewall may ask whether to allow Python. Allow **private networks** only. If the host's network is set to **Public** in Windows, the firewall blocks the connection; set that network to **Private** (Settings → Network & internet → the Wi-Fi or Ethernet connection → Network profile type) only if you trust it.
-- Some public or guest Wi-Fi networks block devices from reaching each other. Use another network, such as a phone hotspot.
+連不上時：
+- 第一次這樣啟動時，Windows 防火牆可能詢問是否允許 Python，請只允許**私人網路**。如果主機的網路類型是「公用」，防火牆會擋下連線；只有在信任這個網路時，才到「設定 → 網路和網際網路 → 目前的連線 → 網路設定檔類型」改成「私人」。
+- 有些公共或訪客 Wi-Fi 不允許裝置互連，可以改用手機熱點。
 
-**Security:** the board has no login. Anyone who can reach the host on this network can view and change the board, and use the AI Assistant with the host's key. Use this mode only on a network you trust, never on public Wi-Fi such as a café, and stop the server with Ctrl+C when you are done.
+**安全提醒**：看板沒有登入功能。同一個網路上的任何人都能查看和修改看板，也能用主機的 key 呼叫 AI。只在信任的網路使用（不要在咖啡廳等公共 Wi-Fi），用完請按 Ctrl+C 停止伺服器。
 
-### 10. Run the tests
+### 9. 重設 Demo 與更新程式
 
-Automated backend tests (no API key or network needed; the AI is replaced by a fake model):
+- **重設 Demo**：再執行一次第 4 步的 `seed_demo.py`，然後在網頁按 F5。這會清除所有分工、進度、GPU 預約和用 AI 加入的任務（伺服器執行中也可以重設）。`create_empty_demo.py` 則要先停止伺服器；如果空白看板已經存在，它會要求輸入 `REPLACE` 確認，並先備份舊檔。
+- **拉取新版程式後**（`git pull`）：重新執行第 2 步的 `pip install` 和第 3 步的 `npm install`、`npm run build`，再重新啟動伺服器。不重新 build 前端的話，看到的會是舊畫面。
+
+### 10. 執行測試
+
+後端自動測試（不需要 API key 或網路，AI 會換成假的模型）：
 
 ```powershell
 .\backend\.venv\Scripts\python.exe -m pytest backend
 ```
 
-Prompt tests against the real Groq model. These use the key saved in `backend\.env` in step 6, and wait a few seconds between calls because of Groq's free-plan rate limits:
+前端單元測試：
+
+```powershell
+cd frontend
+npm test
+cd ..
+```
+
+用真實 Groq 模型跑 prompt 測試（使用第 6 步存好的 key；因為 Groq 免費方案有頻率限制，每次呼叫之間會等幾秒）：
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
 .\backend\.venv\Scripts\python.exe backend\run_prompt_cases.py S N
 ```
 
-`S N` runs the suggestion cases (S1–S7, N1–N8); leave it out to run all cases, including the GPU and workload estimates. Each case prints the expected and observed answer and a verdict. The cases, expected answers and recorded results are in [docs/PROMPT_TESTS.md](docs/PROMPT_TESTS.md).
+`S N` 只跑任務建議相關的測試（S1–S7、N1–N8）；不加參數會跑全部，包括 GPU 和工時估計。每個測試會印出預期結果、實際回答和判定。測試案例和紀錄在 [docs/PROMPT_TESTS.md](docs/PROMPT_TESTS.md)。
 
-### Troubleshooting
+### 疑難排解
 
-- **`no API key` or `API key missing`**: no key is saved for the selected provider. Open **AI settings** in a browser on the host, paste the key and select **Save** (step 6). Setting `$env:GROQ_API_KEY` does not work: the server only reads the key saved in AI settings.
-- **`cannot find the model` (HTTP 404)**: the provider does not offer the picked model to this key, for example because it was retired. Open **AI settings** and pick another model.
-- **Answers are wrong or not in the expected format with another model**: only Groq `openai/gpt-oss-20b` has been checked with the prompt tests (step 10). Other models, including the Gemini and OpenRouter defaults, are not verified. Switch back to Groq `openai/gpt-oss-20b` in AI settings.
-- **`Rate limited` (HTTP 429)**: Groq's free plan allows a limited number of requests per minute. Wait the number of seconds shown, or about a minute, and send again. A prompt test case that fails this way can be re-run alone, for example `run_prompt_cases.py S6`.
-- **`Unexpected answer from the model`** (`The model's answer was not in the expected format`): the model occasionally returns broken JSON. Send the message again.
-- **`Frontend not built`** at http://localhost:5001: run step 3, then restart the server.
-- **Port 5001 already in use**: stop the other server, or set another port, for example `$env:PORT = "5002"`, and open that port instead.
-- **The board looks wrong or has old data**: stop the server, run step 4 to reset the demo, and start the server again.
+- **`npm install` 出現 `The "file" argument must be of type string. Received undefined`**：PowerShell 裡少了 `ComSpec` 環境變數（常見於 Anaconda 的 `(base)` 視窗）。先執行 `$env:ComSpec = "$env:SystemRoot\System32\cmd.exe"`，刪掉 `frontend\node_modules` 後再重新 `npm install`。
+- **PowerShell 說不能執行 `npm.ps1`**：改用 `npm.cmd install` 和 `npm.cmd run build`。
+- **刪除 `node_modules` 時出現 `EPERM`**：有程式正在使用裡面的檔案，先關掉 VS Code 或開著這個資料夾的視窗再試。
+- **`no API key` 或 `API key missing`**：目前選的供應商沒有存好 key。在主機上開 AI settings 貼上 key 並按 Save（第 6 步）。設定 `$env:GROQ_API_KEY` 沒有作用。
+- **`API key rejected`**：key 貼錯或已失效。到供應商後台重新建立一組，再到 AI settings 貼上。
+- **`cannot find the model`（HTTP 404）**：供應商不再提供選的模型，到 AI settings 換一個。
+- **換了模型後回答格式不對**：只有 Groq `openai/gpt-oss-20b` 經過 prompt 測試驗證，請在 AI settings 換回這個模型。
+- **`Rate limited`（HTTP 429）**：超過免費方案每分鐘的次數限制。等訊息上的秒數（或約一分鐘）再送出。
+- **`Unexpected answer from the model`**：模型偶爾會回傳格式錯誤的 JSON，再送一次即可。
+- **網頁顯示 `Frontend not built`**：執行第 3 步後重新啟動伺服器。
+- **5001 port 已被占用**：停掉另一個伺服器，或改用其他 port，例如 `$env:PORT = "5002"`，再開啟對應的網址。
+- **看板資料怪怪的或是舊資料**：依第 9 步重設 Demo。
+- **啟動時想關掉 AI 自動補估工時**：啟動前先在同一個視窗執行 `$env:BOARD_ESTIMATE_BACKLOG = "0"`。
 
-## Project Documents
+## 專案文件
+
 - [Contributors](CONTRIBUTORS.md)
-- [AI Usage Guidelines](docs\‎AI_USAGE_GUIDELINES.md)
+- [AI Usage Guidelines](docs/AI_USAGE_GUIDELINES.md)
+- [Development Guidelines](docs/DEVELOPMENT_GUIDELINES.md)
 - [Decisions Log](docs/DECISIONS.md)
-- [Evaluation Plan](docs/‎EVALUATION_PLAN.md)
-- [Project Checkpoint 1](docs\Group22_CP1.pdf)
-- [Project Checkpoint 2](docs\Group22_CP2.pdf)
-
-
-
-
+- [Evaluation Plan](docs/EVALUATION_PLAN.md)
+- [Prompt Tests](docs/PROMPT_TESTS.md)
+- [Project Checkpoint 1](docs/Group22_CP1.pdf)
+- [Project Checkpoint 2](docs/Group22_CP2.pdf)
