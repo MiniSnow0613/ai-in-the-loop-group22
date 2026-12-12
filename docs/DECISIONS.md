@@ -56,6 +56,19 @@
 **What:** Add Google Gemini as a provider. The Model menu lists only free chat models (on OpenRouter, only `:free` models).
 **Why:** The OpenRouter free router often gave wrong answers, and other OpenRouter models are billed.
 
+## 2026-12-10 — Answer questions about completed tasks from the board
+**What:** Questions about the tasks already on the board ("tell me what are the completed tasks", "how many tasks have been completed") no longer get the fixed introduction. The model returns no tasks with `"reason": "board_status"` and a `"status"` (`done`, `todo` or `all`), and the server counts and lists those tasks from the database in the user's language.
+**Why:** The assistant could not answer these questions at all. Counting in the server, not the model, keeps the answer correct for the whole board (the model only sees 50 tasks) and keeps the "server picks the reply" rule.
+
+## 2026-12-11 — Board questions can be about one member
+**What:** A board question about one member ("which tasks has Alice completed?", 「Alice 還有哪些任務沒完成？」) now answers only for that member's tasks. The model adds `"assignee"` to the `board_status` answer, the task context sent to the model has an assignee column, and the server matches the name to the board (ignoring case) and counts that member's tasks with fixed templates. An unknown name gets a reply that lists the current members (changed in the PR #43 revision, see below).
+**Why:** Raised in the review of PR #43: before this, such a question listed every completed task on the board. The name in the reply comes from the board, not from the model, so the "server picks the reply" rule still holds.
+
+## 2026-12-11 — The server, not the model, decides which member a question is about
+**What:** For a board question about one member, the server finds the member's name in the user's message (ignoring case, longest name first) and uses only that. The model gets the team member list, and its `"assignee"` only signals that the question is about a person. A member with no tasks gets "{name} has no tasks assigned yet."; a name that is not a member (an old name after a rename, a typo) gets "I couldn't find that member on the board. Current members: …". The prompt also has Chinese and per-member examples so such questions are not answered with the introduction.
+**Why:** Testing PR #43 on the demo board after renaming members showed three problems: the model sometimes left out the name, so the whole board was answered as if it were that member's; some questions got the introduction; and in prompt case Q12 the model swapped an unknown name ("Member A") for a real member ("Alice"), so the reply answered for the wrong person. Reading the name from the message makes the member deterministic and keeps the "server picks the reply" rule.
+**Alternative rejected:** Trusting the model's `"assignee"` when it matches a member: it handles typos and nicknames, but it can silently answer for the wrong person.
+
 ## 2026-12-11 — AI settings is the only way to set the key
 **What:** The server reads the AI provider, model and keys only from `backend/.env`, which the AI settings dialog writes. Environment variables such as `GROQ_API_KEY` and `AI_PROVIDER` are no longer read, and `create_app()` loads `.env`, so `flask run` (LAN mode) uses the saved settings too.
 **Why:** With two sources, a variable left in the PowerShell window overwrote the provider and key saved in AI settings on every restart, and `flask run` did not read `.env` at all. One source means what the user saved is what the server uses.

@@ -1177,10 +1177,16 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
                 400,
             )
         board_tasks = [
-            dict(r) for r in db().execute("SELECT id, title, status FROM tasks ORDER BY position, id")
+            dict(r)
+            for r in db().execute(
+                """SELECT t.id, t.title, t.status, m.name AS assignee
+                   FROM tasks t LEFT JOIN members m ON m.id = t.assignee_id
+                   ORDER BY t.position, t.id"""
+            )
         ]
+        members = [r["name"] for r in db().execute("SELECT name FROM members ORDER BY position, id")]
         try:
-            result = app.config["SUGGESTER"].suggest(description, board_tasks)
+            result = app.config["SUGGESTER"].suggest(description, board_tasks, members)
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
         tasks = result["tasks"]

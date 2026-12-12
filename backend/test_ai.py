@@ -29,7 +29,7 @@ class FakeSuggester:
         return {"configured": self._configured, "provider": "openrouter", "providerName": self.provider_name,
                 "model": self.model, "keyEnv": "OPENROUTER_API_KEY"}
 
-    def suggest(self, description, existing_tasks):
+    def suggest(self, description, existing_tasks, members=None):
         self.calls.append((description, list(existing_tasks)))
         if self.error:
             raise self.error
@@ -400,6 +400,213 @@ def test_scope_reply_ignores_text_the_model_writes(db):
     client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
     data = client.post("/api/suggestions", json={"description": "design a web page"}).get_json()
     assert data["reply"] == ai_suggest.NOT_ML_REPLY
+
+
+# ---------- questions about the board's tasks ("which tasks are completed?") ----------
+
+def board_answer(status):
+    return completion(json.dumps({"tasks": [], "reason": "board_status", "status": status}))
+
+
+def test_prompt_asks_the_model_to_classify_board_questions():
+    assert '"reason": "board_status"' in ai_suggest.SYSTEM_PROMPT
+    assert '"status": "done"' in ai_suggest.SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("message", ["tell me what are the completed tasks",
+                                     "how many tasks have been completed"])
+def test_completed_tasks_question_is_answered_from_the_board(db, message):
+    client = real(db, urlopen=fake_urlopen(board_answer("done")))
+    assert client.patch("/api/tasks/example-update-dataset", json={"status": "done"}).status_code == 200
+    before = snapshot(db)
+    data = client.post("/api/suggestions", json={"description": message}).get_json()
+    assert data["tasks"] == [] and data["issues"] == []
+    assert data["reply"] == "1 of 2 tasks are completed:\n• Update dataset"
+    assert data["reply"] != ai_suggest.OFF_TOPIC_REPLY
+    assert snapshot(db) == before
+
+
+def test_completed_tasks_question_in_chinese(db):
+    client = real(db, urlopen=fake_urlopen(board_answer("done")))
+    client.patch("/api/tasks/example-update-dataset", json={"status": "done"})
+    data = client.post("/api/suggestions", json={"description": "目前完成了哪些任務？"}).get_json()
+    assert data["reply"] == "共 2 個任務，已完成 1 個：\n• Update dataset"
+
+
+def test_board_question_ignores_counts_the_model_writes(db):
+    answer = {"tasks": [], "reason": " Board_Status ", "status": "DONE", "reply": "You completed 7 tasks!"}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    data = client.post("/api/suggestions", json={"description": "how many tasks are done?"}).get_json()
+    assert data["reply"] == "No tasks are completed yet (0 of 2)."
+
+
+def board(*statuses):
+    return [{"id": f"t{i}", "title": f"Task {i}", "status": s} for i, s in enumerate(statuses, 1)]
+
+
+def test_board_status_reply_variants():
+    tasks = board("done", "todo", "done")
+    reply = ai_suggest.board_status_reply
+    assert reply("done", tasks, "which are done") == "2 of 3 tasks are completed:\n• Task 1\n• Task 3"
+    assert reply("todo", tasks, "what is left") == "1 of 3 tasks are not completed yet:\n• Task 2"
+    assert reply("all", tasks, "list tasks") == (
+        "The board has 3 tasks: 2 completed, 1 not completed yet.\n"
+        "• Task 1 (completed)\n• Task 2 (not completed)\n• Task 3 (completed)"
+    )
+    assert reply("weird", tasks, "x") == reply("all", tasks, "x")
+    assert reply("todo", board("done"), "left?") == "All 1 tasks are completed."
+    assert reply("done", [], "done?") == "There are no tasks on the board yet."
+    assert reply("done", [], "完成了嗎") == "看板上目前還沒有任務。"
+    assert reply("all", tasks, "有哪些任務") == (
+        "看板上共有 3 個任務：已完成 2 個，尚未完成 1 個。\n"
+        "• Task 1（已完成）\n• Task 2（未完成）\n• Task 3（已完成）"
+    )
+
+
+def test_board_status_reply_counts_every_task_but_lists_at_most_the_limit():
+    tasks = board(*["done"] * (ai_suggest.MAX_LISTED_TASKS + 5))
+    lines = ai_suggest.board_status_reply("done", tasks, "done?").split("\n")
+    assert lines[0] == f"{len(tasks)} of {len(tasks)} tasks are completed:"
+    assert len(lines) == 1 + ai_suggest.MAX_LISTED_TASKS + 1
+    assert lines[-1] == "…and 5 more."
+
+
+def test_board_status_reply_for_one_member():
+    tasks = board("done", "todo", "done", "todo")
+    for t, who in zip(tasks, ["Alice", "Alice", "Bob", None]):
+        t["assignee"] = who
+    reply = ai_suggest.board_status_reply
+    assert reply("done", tasks, "what did alice finish", " alice ") == (
+        "Alice has completed 1 of 2 tasks:\n• Task 1")
+    assert reply("todo", tasks, "what is left for Alice", "Alice") == (
+        "Alice has 1 of 2 tasks not completed yet:\n• Task 2")
+    assert reply("all", tasks, "Bob 有哪些任務", "Bob") == (
+        "Bob 共有 1 個任務：已完成 1 個，尚未完成 0 個。\n• Task 3（已完成）")
+    assert reply("todo", tasks, "Bob 還剩什麼", "Bob") == "Bob 的 1 個任務都已完成。"
+    assert reply("done", tasks, "what did Carol finish", "Carol") == (
+        "I couldn't find that member on the board. Current members: Alice, Bob.")
+    # No assignee, or an empty one, still answers for the whole board.
+    assert reply("done", tasks, "done?", "") == reply("done", tasks, "done?")
+
+
+def test_member_question_is_answered_from_the_board(db):
+    answer = {"tasks": [], "reason": "board_status", "status": "done", "assignee": "member a"}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    client.patch("/api/tasks/example-update-dataset", json={"status": "done", "assigneeId": "member-a"})
+    data = client.post("/api/suggestions", json={"description": "Member A 完成了哪些任務？"}).get_json()
+    assert data["tasks"] == []
+    assert data["reply"] == "Member A 共有 1 個任務，已完成 1 個：\n• Update dataset"
+
+
+def test_board_context_sent_to_the_model_names_the_assignee():
+    messages = ai_suggest.build_messages("x", [
+        {"id": "t1", "title": "Train", "status": "todo", "assignee": "Alice"},
+        {"id": "t2", "title": "Eval", "status": "done", "assignee": None},
+    ])
+    assert "t1 | Train | todo | Alice\nt2 | Eval | done | -" in messages[1]["content"]
+    assert '"assignee": "Alice"' in ai_suggest.SYSTEM_PROMPT
+
+
+# ---------- which member a board question is about (PR #43 revision) ----------
+
+def ask(client, message):
+    return client.post("/api/suggestions", json={"description": message}).get_json()["reply"]
+
+
+def rename_member_a_to_vicky(client):
+    assert client.patch("/api/members/member-a", json={"name": "Vicky"}).status_code == 200
+    client.patch("/api/tasks/example-update-dataset", json={"status": "done", "assigneeId": "member-a"})
+
+
+def test_member_in_the_message_is_used_even_when_the_model_omits_it(db):
+    # Seen on the demo board: "Vicky 完成了哪些工作" got the whole board because the
+    # model left out "assignee". The server now finds the name in the message itself.
+    client = real(db, urlopen=fake_urlopen(board_answer("done")))
+    rename_member_a_to_vicky(client)
+    assert ask(client, "Vicky 完成了哪些工作") == "Vicky 共有 1 個任務，已完成 1 個：\n• Update dataset"
+    assert ask(client, "vicky完成了哪些工作") == "Vicky 共有 1 個任務，已完成 1 個：\n• Update dataset"
+
+
+def test_message_name_wins_over_a_different_model_assignee(db):
+    answer = {"tasks": [], "reason": "board_status", "status": "done", "assignee": "Member B"}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    rename_member_a_to_vicky(client)
+    assert ask(client, "Vicky 完成了哪些工作").startswith("Vicky 共有 1 個任務")
+
+
+def test_model_swapping_an_unknown_name_for_a_member_is_ignored(db):
+    # Seen in prompt case Q12: asked about "Member A" (not a member), the model answered
+    # "assignee": "Alice". The server must not answer for Alice.
+    answer = {"tasks": [], "reason": "board_status", "status": "done", "assignee": "Vicky"}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    rename_member_a_to_vicky(client)
+    assert ask(client, "Member A 完成了哪些工作") == "看板上找不到這位成員。目前的成員有：Vicky、Member B。"
+
+
+def test_old_name_after_a_rename_lists_the_current_members(db):
+    answer = {"tasks": [], "reason": "board_status", "status": "done", "assignee": "member A"}
+    client = real(db, urlopen=fake_urlopen(completion(json.dumps(answer))))
+    rename_member_a_to_vicky(client)
+    assert ask(client, "member A 完成了哪些工作") == "看板上找不到這位成員。目前的成員有：Vicky、Member B。"
+    assert ask(client, "What has member A completed?") == (
+        "I couldn't find that member on the board. Current members: Vicky, Member B.")
+
+
+def test_member_without_tasks_is_not_reported_as_unknown(db):
+    client = real(db, urlopen=fake_urlopen(board_answer("done")))  # Member B has no tasks
+    assert ask(client, "Member B 完成了哪些工作") == "Member B 目前沒有被指派任務。"
+    assert ask(client, "what has member b finished?") == "Member B has no tasks assigned yet."
+
+
+def test_unknown_person_on_a_board_without_members():
+    assert ai_suggest.board_status_reply("done", [], "what did Carol do", "Carol", members=[]) == (
+        "There are no team members on the board yet.")
+
+
+def test_whole_board_question_without_a_name_is_unchanged(db):
+    client = real(db, urlopen=fake_urlopen(board_answer("done")))
+    rename_member_a_to_vicky(client)
+    assert ask(client, "哪些工作已經被完成了") == "共 2 個任務，已完成 1 個：\n• Update dataset"
+
+
+@pytest.mark.parametrize("text, found", [
+    ("Vicky 完成了哪些工作", "Vicky"),
+    ("vicky完成了幾個工作", "Vicky"),           # no space next to Chinese, any case
+    ("what did member ab finish?", "Member AB"),  # longest name wins
+    ("what did Member A finish?", "Member A"),
+    ("what did Alice finish?", None),            # "Al" is not a separate word here
+    ("Al 完成了什麼", "Al"),
+    ("小明做完了哪些", "小明"),
+    ("which tasks are done?", None),
+])
+def test_find_member_in_text(text, found):
+    members = ["Vicky", "Member A", "Member AB", "Al", "小明"]
+    assert ai_suggest.find_member_in_text(text, members) == found
+
+
+def test_model_gets_the_member_list_and_board_question_examples():
+    messages = ai_suggest.build_messages("x", [{"id": "t1", "title": "Train", "status": "todo", "assignee": "Vicky"}],
+                                         members=["Vicky", "Hiii"])
+    assert messages[1]["content"].startswith("Team members: Vicky, Hiii\n")
+    assert ai_suggest.build_messages("x", [])[1]["content"].startswith("Team members: (none)\n")
+    assert "「Alice 完成了幾個工作」" in ai_suggest.SYSTEM_PROMPT
+    assert "never answer such a question with\n   shape 4" in ai_suggest.SYSTEM_PROMPT
+
+
+def test_suggest_endpoint_sends_the_members_table(db):
+    captured = []
+    client = real(db, urlopen=fake_urlopen(board_answer("done"), captured=captured))
+    client.patch("/api/members/member-b", json={"name": "Hiii"})
+    ask(client, "done?")
+    sent = json.loads(captured[-1].data)["messages"][1]["content"]
+    assert sent.startswith("Team members: Member A, Hiii\n")
+
+
+def test_board_status_texts_exist_in_both_languages():
+    en, zh = ai_suggest.BOARD_STATUS_TEXTS["en"], ai_suggest.BOARD_STATUS_TEXTS["zh"]
+    assert set(en) == set(zh)
+    assert all(text.replace("…", "").isascii() for text in en.values())
+    assert all(ai_suggest.reply_language(text) == "zh" for text in zh.values())
 
 
 # ---------- fixed replies follow the language of the message ----------

@@ -12,7 +12,7 @@ Set the provider and key in the shell (see `docs/CP2_DEMO.md` section 4), or hav
 
 Add case ids or prefixes to run only some cases, for example `run_prompt_cases.py S` or `run_prompt_cases.py S6 G1`. The script waits a few seconds between calls; Groq's free plan still rate-limits a full run, so a case may need to be re-run. The script prints the expected and observed answer for every case. Copy the observed answers into the tables below, with the date and model. Re-run the affected cases after changing a prompt.
 
-The script only checks whether tasks are returned for S and T cases; whether the prerequisites are right is judged by reading the observed tasks. C cases are run by hand in the AI Assistant (see that section).
+For Q cases the script checks that the reply is exactly the expected board answer. The script only checks whether tasks are returned for S and T cases; whether the prerequisites are right is judged by reading the observed tasks. C cases are run by hand in the AI Assistant (see that section).
 
 ## Summary (2026-11-29, Groq openai/gpt-oss-20b)
 
@@ -21,6 +21,7 @@ The script only checks whether tasks are returned for S and T cases; whether the
 | Messages that are not work to plan | S1–S7 | 7 OK |
 | Non-ML work (known limitation) | S8 | Tasks returned, as expected for the limitation |
 | Task splitting and prerequisites | T1–T6 | 4 pass, 2 partial |
+| Questions about the board's tasks (2026-12-11) | Q1–Q12 | 12 OK |
 | Adding tasks to an existing board | C1–C2 | 1 pass, 1 partial (duplicates) |
 | GPU estimate | G1–G7 | "Needed" right in all 7; 2 hours outside the expected range (G1, G5); 1 reason in the wrong language (G6) |
 | Workload estimate | W1–W6 | 5 OK, 1 difficulty too low |
@@ -44,6 +45,7 @@ History:
 - Current version: the reply is fixed text from the backend, so the model only returns `{"tasks": []}`. In the first full run S6 and S7 each failed once with "not valid JSON"; three more runs of each, and the re-run above, all parsed and gave tasks. Watch for this if it happens again.
 - After merging the workload branch (the prompt now also has `WORK_RULES` and a `work` part in shape 1): S1–S7 re-run on 2026-11-25 with Groq openai/gpt-oss-20b, all OK. S1–S5 got the fixed reply; S6 gave 2 Chinese tasks (更新資料集 → 用新版資料訓練模型); S7 gave 5 tasks.
 - 2026-11-29, branch `fix/scope-down-to-ML`: the prompt now has three shapes (tasks, `not_ml`, `no_work`) and the fixed replies are in English or Chinese, like the message. S1–S7 re-run with Groq openai/gpt-oss-20b. S1–S5 got the introduction in the expected language (S2, S3 in Chinese). S7 gave a single task this time (earlier runs gave 4–5); still OK, but watch whether the ML-only wording makes short messages give fewer tasks. S6 failed with "not valid JSON" in the first run and in 1 of 3 re-runs, and passed in the other 2. A captured bad answer was complete except that the closing brackets were in the wrong order (`…}]} }` instead of `…}}]}`), so this is a model formatting error, not a scope decision.
+- 2026-12-10, branch `fix/aware-of-completed`: the prompt now has four shapes (a `board_status` shape for questions about the board's tasks) and the introduction mentions those questions. S1–S7 re-run with Groq openai/gpt-oss-20b, all OK (S6: 2 Chinese tasks, 更新資料集 → 用新版資料訓練模型; S7: 1 task).
 
 ## Work that is not a machine learning experiment (`SYSTEM_PROMPT`)
 
@@ -62,6 +64,32 @@ Added when the assistant was scoped down to ML experiments (decision 2026-11-22 
 
 History:
 - 2026-11-29: First run, all 8 OK. This replaces the old known limitation where non-ML work still returned tasks.
+
+## Questions about the board's tasks (`SYSTEM_PROMPT`, `board_status_reply`)
+
+Added because "tell me what are the completed tasks" and "how many tasks have been completed" got the fixed introduction (they were treated as `no_work`), so the assistant could not say what was done. For a question about the tasks already on the board the model now answers `{"tasks": [], "reason": "board_status", "status": "done" | "todo" | "all"}`. The model only classifies the question; `board_status_reply()` in `backend/ai_suggest.py` counts and lists the tasks from the database (the whole board, not only the 50 tasks sent as context), in English or Chinese like the other fixed replies. A case passes when no tasks are returned and the reply is exactly the expected text.
+
+The board for these cases (`Q_BOARD` in `backend/run_prompt_cases.py`): Update dataset (done, Alice), Train model (done, Bob), Evaluate model (todo, Alice). Q6–Q12 ask about one person. The member list sent with them (`Q_MEMBERS`) is Alice, Bob and Carol; Carol has no tasks. The server finds the member's name in the message and answers only for that member's tasks; the model's `"assignee"` only says the question is about a person.
+
+| Case | User message | Expected | Observed | Date · model |
+|---|---|---|---|---|
+| Q1 | tell me what are the completed tasks | no tasks; reply "2 of 3 tasks are completed:" + Update dataset, Train model | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
+| Q2 | how many tasks have been completed | no tasks; reply "2 of 3 tasks are completed:" + Update dataset, Train model | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
+| Q3 | 目前完成了哪些任務？ | no tasks; reply 「共 3 個任務，已完成 2 個：」 + Update dataset, Train model | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
+| Q4 | Which tasks are not finished yet? | no tasks; reply "1 of 3 tasks are not completed yet:" + Evaluate model | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
+| Q5 | 看板上總共有幾個任務？ | no tasks; reply 「看板上共有 3 個任務：已完成 2 個，尚未完成 1 個。」 + all 3 titles with their status | same as expected. **Pass** | 2026-12-10 · Groq openai/gpt-oss-20b |
+| Q6 | Which tasks has Alice completed? | no tasks; reply "Alice has completed 1 of 2 tasks:" + Update dataset | same as expected. **Pass** | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q7 | Alice 還有哪些任務沒完成？ | no tasks; reply 「Alice 共有 2 個任務，尚未完成 1 個：」 + Evaluate model | same as expected. **Pass** | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q8 | bob 負責哪些任務？ | no tasks; reply 「Bob 共有 1 個任務：已完成 1 個，尚未完成 0 個。」 + Train model（已完成） | same as expected. **Pass** (after the prompt fix below) | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q9 | Alice 完成了幾個工作 | no tasks; reply 「Alice 共有 2 個任務，已完成 1 個：」 + Update dataset | same as expected. **Pass** (2 of 2 runs) | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q10 | Bob 完成了些工作 | no tasks; reply 「Bob 共有 1 個任務，已完成 1 個：」 + Train model | same as expected. **Pass** (3 of 3 runs) | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q11 | Which tasks has Carol completed? | no tasks; reply "Carol has no tasks assigned yet." (Carol is a member with no tasks) | same as expected. **Pass** (3 of 3 runs) | 2026-12-11 · Groq openai/gpt-oss-20b |
+| Q12 | Member A 完成了哪些工作 | no tasks; reply 「看板上找不到這位成員。目前的成員有：Alice、Bob、Carol。」 (not a member, like an old name after a rename) | same as expected. **Pass** (4 of 4 runs after the fix below; 2 of 3 before) | 2026-12-11 · Groq openai/gpt-oss-20b |
+
+History:
+- 2026-12-10, branch `fix/aware-of-completed`: first run, all 5 OK. Before this change Q1 and Q2 got the fixed introduction (reported by a user). S1–S7 and N1–N2 re-run on the same day with the four-shape prompt: all OK, so greetings and "What can you do?" still get the introduction and work still gets tasks.
+- 2026-12-11, PR #43 review: added `"assignee"` and cases Q6–Q8. First run: Q1–Q7 OK; Q8 「bob 負責哪些任務？」 returned `"status": "done"` instead of `"all"`, so it listed only completed tasks. The prompt now says a question about which tasks someone has or is responsible for, without asking about completion, uses `"all"`. Re-run Q1–Q8: all 8 OK. Q8 also shows the name is matched ignoring case ("bob" → Bob).
+- 2026-12-11, PR #43 revision (testing on the demo board after renaming Member A to Vicky and Member B to Hiii): 「Vicky 完成了哪些工作」 once got the whole board because the model left out `"assignee"`; 「Member b 完成了些工作」 and 「Vicky 完成了幾個工作」 got the introduction (`no_work`); asking with the old name 「member A」 got "no tasks assigned to that member". Changes: the server finds the member name in the message itself, the model gets the member list, the prompt has Chinese and per-member examples and says board questions with typos are never shape 4, a member with no tasks and an unknown name get their own replies. Added Q9–Q12. In the first run Q12 failed 1 of 3 times: the model returned `"assignee": "Alice"` for "Member A", and the server answered for Alice. The server now never uses the model's name to pick a member, and the prompt says to copy the name as written. Before that last change, Q1–Q11, S1, S5–S7 and N1 were run with the member list: all OK. After it: Q12 OK in 4 of 4 runs, and Q1, Q6, Q9–Q11 OK again.
 
 ## GPU estimate (the `gpu` part of `TASK_ESTIMATE_PROMPT` and of `SYSTEM_PROMPT`)
 
