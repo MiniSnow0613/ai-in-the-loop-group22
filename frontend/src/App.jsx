@@ -493,6 +493,19 @@ export default function App() {
     setAuthState("locked");
   };
 
+  useEffect(() => {
+    if (!board) return undefined;
+    const onKeyDown = (e) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.code === "KeyB" && e.altKey && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+        e.preventDefault();
+        toggleChatRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [Boolean(board)]);
+
   if (authState === "locked") {
     return (
       <PasscodeGate
@@ -603,19 +616,6 @@ export default function App() {
     }
   };
   toggleChatRef.current = toggleChatPanel;
-
-  useEffect(() => {
-    if (!board) return undefined;
-    const onKeyDown = (e) => {
-      if (e.defaultPrevented || e.isComposing) return;
-      if (e.code === "KeyB" && e.altKey && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
-        e.preventDefault();
-        toggleChatRef.current?.();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [Boolean(board)]);
 
   return (
     <div
