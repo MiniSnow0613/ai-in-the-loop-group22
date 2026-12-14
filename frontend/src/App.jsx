@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createMember, createTask, deleteMember, deleteTask, fetchAuthStatus, fetchBoard, logoutPasscode, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
-import ChatPanel from "./ChatPanel.jsx";
+import ChatPanel, { PanelRightIcon } from "./ChatPanel.jsx";
 import GpuSchedule from "./GpuSchedule.jsx";
 import ManageMembers from "./ManageMembers.jsx";
 import NewTaskForm from "./NewTaskForm.jsx";
@@ -20,6 +20,11 @@ const ESTIMATE_POLL_MS = 1500;
 const HIGHLIGHT_MS = 3000;
 const WAKE_HINT_MS = 2500;
 const WAKE_RETRY_MS = 3000;
+const CHAT_MIN_W = 260;
+const CHAT_COLLAPSE_THRESHOLD = 140;
+const CHAT_DEFAULT_W = 320;
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+const CHAT_SHORTCUT_LABEL = IS_MAC ? "⌘⌥B" : "Ctrl+Alt+B";
 
 // Task Pool groups, in display order. "Completed" only shows when it has cards.
 const POOL_GROUPS = [
@@ -205,8 +210,10 @@ export default function App() {
   const [notice, setNotice] = useState(null);
   const [panelSizes, setPanelSizes] = useState(() => loadPanelSizes());
   const [resizingAxis, setResizingAxis] = useState(null); // "x" | "y" | null
+  const [chatDragPreview, setChatDragPreview] = useState(null); // null | "warn" | "collapsed" | "reopen"
   const layoutRef = useRef(null);
   const workSplitRef = useRef(null);
+  const toggleChatRef = useRef(null);
 
   const load = useCallback(async () => {
     try {
@@ -555,8 +562,8 @@ export default function App() {
 
   const clampChatWidth = (w) => {
     const total = layoutRef.current?.clientWidth || window.innerWidth;
-    const max = Math.max(260, total - 340);
-    return Math.round(Math.min(max, Math.max(260, w)));
+    const max = Math.max(CHAT_MIN_W, total - 340);
+    return Math.round(Math.min(max, Math.max(CHAT_MIN_W, w)));
   };
 
   const clampPoolHeight = (h) => {
@@ -575,7 +582,7 @@ export default function App() {
 
   const currentChatWidth = () => {
     const chatEl = layoutRef.current?.querySelector(".chat");
-    return chatEl ? chatEl.getBoundingClientRect().width : panelSizes.chatWidth ?? 320;
+    return chatEl ? chatEl.getBoundingClientRect().width : panelSizes.chatWidth ?? CHAT_DEFAULT_W;
   };
 
   const currentPoolHeight = () => {
@@ -583,11 +590,45 @@ export default function App() {
     return poolEl ? poolEl.getBoundingClientRect().height : panelSizes.poolHeight ?? 190;
   };
 
+  const chatCollapsed = Boolean(panelSizes.chatCollapsed);
+  const effectiveChatCollapsed =
+    chatDragPreview === "collapsed" ? true : chatDragPreview === "reopen" ? false : chatCollapsed;
+
+  const toggleChatPanel = () => {
+    setChatDragPreview(null);
+    if (chatCollapsed) {
+      commitPanelSizes({ chatCollapsed: false });
+    } else {
+      commitPanelSizes({ chatWidth: clampChatWidth(currentChatWidth()), chatCollapsed: true });
+    }
+  };
+  toggleChatRef.current = toggleChatPanel;
+
+  useEffect(() => {
+    if (!board) return undefined;
+    const onKeyDown = (e) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.code === "KeyB" && e.altKey && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+        e.preventDefault();
+        toggleChatRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [Boolean(board)]);
+
   return (
     <div
       ref={layoutRef}
-      className={`layout ${resizingAxis ? `is-resizing-${resizingAxis}` : ""}`}
-      style={panelSizes.chatWidth != null ? { "--chat-w": `${panelSizes.chatWidth}px` } : undefined}
+      className={[
+        "layout",
+        resizingAxis ? `is-resizing-${resizingAxis}` : "",
+        effectiveChatCollapsed ? "is-chat-collapsed" : "",
+        chatDragPreview === "warn" ? "is-chat-collapse-warn" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      style={!effectiveChatCollapsed && panelSizes.chatWidth != null ? { "--chat-w": `${panelSizes.chatWidth}px` } : undefined}
     >
       <main className="work">
         <header className="topbar">
@@ -638,11 +679,25 @@ export default function App() {
               </button>
             </div>
           )}
-          {authRequired && (
-            <button type="button" className="btn topbar-lock-btn" onClick={handleLock}>
-              Lock
-            </button>
-          )}
+          <div className="topbar-actions">
+            {effectiveChatCollapsed && (
+              <button
+                type="button"
+                className="btn topbar-chat-toggle"
+                aria-expanded={false}
+                title={`Toggle side panel (${CHAT_SHORTCUT_LABEL})`}
+                onClick={toggleChatPanel}
+              >
+                <PanelRightIcon open={false} />
+                <span>AI Assistant</span>
+              </button>
+            )}
+            {authRequired && (
+              <button type="button" className="btn topbar-lock-btn" onClick={handleLock}>
+                Lock
+              </button>
+            )}
+          </div>
         </header>
 
         {view === "tasks" ? (
@@ -721,34 +776,97 @@ export default function App() {
 
       <SplitHandle
         orientation="vertical"
-        label="Resize Board and AI Assistant"
+        collapsed={effectiveChatCollapsed}
+        label={effectiveChatCollapsed ? "Drag left to open AI Assistant" : "Resize Board and AI Assistant"}
+        title={
+          effectiveChatCollapsed
+            ? `Drag left or double-click to open AI Assistant (${CHAT_SHORTCUT_LABEL})`
+            : `Resize Board and AI Assistant (drag right to collapse, double-click to reset)`
+        }
         onDragStart={() => {
           setResizingAxis("x");
-          const start = currentChatWidth();
-          layoutRef.current?.style.setProperty("--chat-w", `${Math.round(start)}px`);
-          return start;
+          setChatDragPreview(null);
+          if (chatCollapsed) {
+            const restoreW = panelSizes.chatWidth ?? CHAT_DEFAULT_W;
+            return { startedCollapsed: true, startW: 0, restoreW, collapsed: true, width: restoreW, moved: false };
+          }
+          const startW = currentChatWidth();
+          layoutRef.current?.style.setProperty("--chat-w", `${Math.round(startW)}px`);
+          return { startedCollapsed: false, startW, restoreW: startW, collapsed: false, width: startW, moved: false };
         }}
-        onDragMove={(startW, deltaX) => {
-          const next = clampChatWidth(startW - deltaX);
+        onDragMove={(state, deltaX) => {
+          if (state.startedCollapsed) {
+            const raw = -deltaX;
+            if (raw >= CHAT_COLLAPSE_THRESHOLD) {
+              const next = clampChatWidth(Math.max(CHAT_MIN_W, raw));
+              layoutRef.current?.style.setProperty("--chat-w", `${next}px`);
+              setChatDragPreview("reopen");
+              return { ...state, collapsed: false, width: next, moved: true };
+            }
+            setChatDragPreview(null);
+            return { ...state, collapsed: true, width: state.restoreW, moved: true };
+          }
+          const raw = state.startW - deltaX;
+          if (raw < CHAT_COLLAPSE_THRESHOLD) {
+            setChatDragPreview("collapsed");
+            return { ...state, collapsed: true, width: state.restoreW, moved: true };
+          }
+          if (raw < CHAT_MIN_W) {
+            layoutRef.current?.style.setProperty("--chat-w", `${CHAT_MIN_W}px`);
+            setChatDragPreview("warn");
+            return { ...state, collapsed: false, width: CHAT_MIN_W, moved: true };
+          }
+          const next = clampChatWidth(raw);
           layoutRef.current?.style.setProperty("--chat-w", `${next}px`);
-          return next;
+          setChatDragPreview(null);
+          return { ...state, collapsed: false, width: next, moved: true };
         }}
-        onDragEnd={(finalW) => {
+        onDragEnd={(result) => {
           setResizingAxis(null);
-          commitPanelSizes({ chatWidth: clampChatWidth(finalW) });
+          setChatDragPreview(null);
+          if (!result || !result.moved) {
+            if (panelSizes.chatWidth != null && !chatCollapsed) {
+              layoutRef.current?.style.setProperty("--chat-w", `${panelSizes.chatWidth}px`);
+            } else {
+              layoutRef.current?.style.removeProperty("--chat-w");
+            }
+            return;
+          }
+          if (result.collapsed) {
+            layoutRef.current?.style.removeProperty("--chat-w");
+            commitPanelSizes({ chatWidth: clampChatWidth(result.restoreW), chatCollapsed: true });
+          } else {
+            const finalW = clampChatWidth(result.width);
+            layoutRef.current?.style.setProperty("--chat-w", `${finalW}px`);
+            commitPanelSizes({ chatWidth: finalW, chatCollapsed: false });
+          }
         }}
         onStep={(deltaX) => {
-          const next = clampChatWidth(currentChatWidth() - deltaX);
-          commitPanelSizes({ chatWidth: next });
+          if (chatCollapsed) {
+            if (deltaX < 0) commitPanelSizes({ chatCollapsed: false });
+            return;
+          }
+          const raw = currentChatWidth() - deltaX;
+          if (raw < CHAT_COLLAPSE_THRESHOLD) {
+            commitPanelSizes({ chatWidth: clampChatWidth(currentChatWidth()), chatCollapsed: true });
+          } else {
+            commitPanelSizes({ chatWidth: clampChatWidth(raw), chatCollapsed: false });
+          }
         }}
         onReset={() => {
-          layoutRef.current?.style.removeProperty("--chat-w");
-          commitPanelSizes({ chatWidth: null });
+          if (chatCollapsed) {
+            commitPanelSizes({ chatCollapsed: false });
+          } else {
+            layoutRef.current?.style.removeProperty("--chat-w");
+            commitPanelSizes({ chatWidth: null, chatCollapsed: false });
+          }
         }}
       />
 
       <ChatPanel
         boardTasks={board.tasks}
+        onToggleCollapse={toggleChatPanel}
+        shortcutLabel={CHAT_SHORTCUT_LABEL}
         onTasksAdded={(newBoard, createdIds) => {
           setBoard(newBoard);
           setError("");

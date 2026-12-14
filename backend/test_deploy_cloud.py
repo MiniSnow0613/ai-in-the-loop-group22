@@ -187,8 +187,9 @@ def test_interactive_prompts_are_visible_and_explicit_ids_skip_lookups(monkeypat
     assert "All groups (organization-scoped)" in out
     assert "Web and private services, static sites, background workers, and cron jobs" in out
     assert "Environment variables and secret files" in out
+    assert "change to Write" in out
     assert "Deployment information" in out
     assert "Run deployments" in out
-    assert "Workspaces" in out
+    assert "Members, notifications, webhooks, and log and metric streams" in out
     assert "3-48 chars" in out
     assert not any(u.endswith("/organizations") or "/owners" in u for u in seen_urls)

@@ -7,18 +7,19 @@ function validSize(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : null;
 }
 
-/** Load persisted panel sizes (`chatWidth`, `poolHeight`), or nulls on failure. */
+/** Load persisted panel sizes (`chatWidth`, `poolHeight`, `chatCollapsed`), or defaults on failure. */
 export function loadPanelSizes() {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { chatWidth: null, poolHeight: null };
+    if (!raw) return { chatWidth: null, poolHeight: null, chatCollapsed: false };
     const parsed = JSON.parse(raw);
     return {
       chatWidth: validSize(parsed?.chatWidth),
       poolHeight: validSize(parsed?.poolHeight),
+      chatCollapsed: Boolean(parsed?.chatCollapsed),
     };
   } catch {
-    return { chatWidth: null, poolHeight: null };
+    return { chatWidth: null, poolHeight: null, chatCollapsed: false };
   }
 }
 
@@ -28,6 +29,7 @@ export function savePanelSizes(sizes) {
     const next = {
       chatWidth: validSize(sizes?.chatWidth),
       poolHeight: validSize(sizes?.poolHeight),
+      chatCollapsed: Boolean(sizes?.chatCollapsed),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
@@ -42,6 +44,8 @@ export function savePanelSizes(sizes) {
 export default function SplitHandle({
   orientation = "vertical",
   label,
+  title,
+  collapsed = false,
   onDragStart,
   onDragMove,
   onDragEnd,
@@ -104,6 +108,9 @@ export default function SplitHandle({
     if (e.key === "Home" || e.key === "0") {
       e.preventDefault();
       onReset?.();
+    } else if (collapsed && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      onReset?.();
     }
   };
 
@@ -113,8 +120,8 @@ export default function SplitHandle({
       aria-orientation={orientation}
       aria-label={label}
       tabIndex={0}
-      title={`${label} (double-click to reset)`}
-      className={`split-handle ${orientation} ${active ? "active" : ""}`}
+      title={title || `${label} (double-click to reset)`}
+      className={`split-handle ${orientation} ${active ? "active" : ""} ${collapsed ? "is-collapsed" : ""}`.trim()}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finishDrag}

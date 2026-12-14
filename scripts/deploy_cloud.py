@@ -387,20 +387,22 @@ def parse_args(argv=None):
 
 
 def _print_token_guidelines():
-    print("You only need two API tokens (no credit card, and no AI keys needed here; revoke both after deploy):")
+    print("You only need two API tokens (no credit card, no AI keys needed, and no expiration field on either modal;")
+    print("delete/revoke both tokens in the dashboards after deploy finishes):")
     print(f"\n  1. Turso Platform API token : {TURSO_TOKENS_PAGE}  (Settings -> API Tokens -> Create Token)")
     print("       - Name             : any label (e.g. deploy-script)")
     print("       - Group (optional) : All groups (organization-scoped)")
-    print(f"\n  2. Render API key           : {RENDER_KEYS_PAGE}  (Create API Key -> select your workspace)")
-    print("     Leave Workflows, Sandboxes, Shared filesystems, Monitoring, Postgres, Key Value OFF; enable ONLY:")
+    print(f"\n  2. Render API key           : {RENDER_KEYS_PAGE}  (Create API key -> enter API key name -> Continue -> select workspace)")
+    print("     Leave all other toggles OFF (Workflows, Sandboxes, Shared filesystems, Monitoring, Postgres, Key Value,")
+    print("     Projects, Environment groups, Blueprints, Audit logs); enable ONLY these 3:")
     print("       - Services   -> ON:")
-    print("           * Web and private services, static sites, background workers, and cron jobs : Read & write")
-    print("           * Environment variables and secret files                                      : Read & write")
+    print("           * Web and private services, static sites, background workers, and cron jobs : change to Read & write")
+    print("           * Environment variables and secret files                                      : change to Write")
     print("       - Deploys    -> ON (skip if using --no-wait):")
-    print("           * Deployment information                                                      : Read")
-    print("           * Run deployments                                                             : — (leave unset)")
+    print("           * Deployment information                                                      : keep default Read")
+    print("           * Run deployments                                                             : keep default —")
     print("       - Workspaces -> ON (skip if passing --render-owner ID):")
-    print("           * Read (to look up your workspace owner ID)\n")
+    print("           * Members, notifications, webhooks, and log and metric streams                : keep default Read\n")
 
 
 def main(argv=None) -> int:

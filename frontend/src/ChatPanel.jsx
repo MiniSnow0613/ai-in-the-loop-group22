@@ -491,6 +491,17 @@ function SuggestionMessage({ msg, boardTasks, onAccept, onDiscard, onUpdate }) {
   );
 }
 
+/** Compact Antigravity/VS Code-style right sidebar icon. */
+export function PanelRightIcon({ open = true }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
+      <line x1="10.5" y1="2.5" x2="10.5" y2="13.5" stroke="currentColor" strokeWidth="1.4" />
+      {open && <rect x="10.5" y="2.5" width="4" height="11" rx="1" fill="currentColor" opacity="0.22" />}
+    </svg>
+  );
+}
+
 /**
  * AI assistant sidebar. The user describes upcoming work; Flask asks the
  * provider picked in AI settings (OpenRouter or Groq) for candidate tasks. The
@@ -498,7 +509,7 @@ function SuggestionMessage({ msg, boardTasks, onAccept, onDiscard, onUpdate }) {
  * added to the Task Pool, after the user confirms. Errors stay in this panel so
  * the board keeps working.
  */
-export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
+export default function ChatPanel({ boardTasks = [], onTasksAdded, onToggleCollapse, shortcutLabel = "Ctrl+Alt+B" }) {
   // From /api/ai/status: { configured, providerName, model, keyEnv, configError? },
   // or { fetchError } when the status request itself failed.
   const [status, setStatus] = useState(null);
@@ -627,6 +638,18 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
         >
           AI settings
         </button>
+        {onToggleCollapse && (
+          <button
+            type="button"
+            className="icon-btn chat-toggle-btn"
+            aria-label="Toggle side panel"
+            aria-expanded={true}
+            title={`Toggle side panel (${shortcutLabel})`}
+            onClick={onToggleCollapse}
+          >
+            <PanelRightIcon open />
+          </button>
+        )}
       </div>
       {settingsOpen && (
         <AiSettings
