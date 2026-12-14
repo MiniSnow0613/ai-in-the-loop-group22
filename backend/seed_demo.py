@@ -22,6 +22,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+import db as db_mod
 import schedule
 from app import DEFAULT_DB_PATH, SCHEMA, connect, now_iso
 
@@ -141,12 +142,14 @@ def check_scenario(today=None):
 
 
 def build(db_path, today=None):
-    db_path = Path(db_path).resolve()
-    if db_path == DEFAULT_DB_PATH.resolve():
-        sys.exit(f"Refusing to overwrite the main board database: {db_path}")
+    remote = db_mod.is_remote(db_path)
+    if not remote:
+        db_path = Path(db_path).resolve()
+        if db_path == DEFAULT_DB_PATH.resolve():
+            sys.exit(f"Refusing to overwrite the main board database: {db_path}")
+        db_path.parent.mkdir(parents=True, exist_ok=True)
     check_scenario(today)
     plans = planned_dates(today)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
 
     conn = connect(db_path)
     try:

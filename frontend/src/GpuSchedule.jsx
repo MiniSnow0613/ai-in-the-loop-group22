@@ -655,23 +655,25 @@ function ManageGpus({ schedule, onApply, onClose }) {
           </form>
         </div>
 
-        <div className="gpu-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={() =>
-              run(detectGpus, (resp) =>
-                resp.added.length > 0
-                  ? `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}, added ${resp.added.join(", ")}.`
-                  : `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}. All are already in the list.`,
-              )
-            }
-          >
-            Detect GPUs on this machine
-          </button>
-          <span className="muted">Runs nvidia-smi on the server host.</span>
-        </div>
+        {Boolean(schedule.canDetectGpus) && (
+          <div className="gpu-actions">
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() =>
+                run(detectGpus, (resp) =>
+                  resp.added.length > 0
+                    ? `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}, added ${resp.added.join(", ")}.`
+                    : `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}. All are already in the list.`,
+                )
+              }
+            >
+              Detect GPUs on this machine
+            </button>
+            <span className="muted">Runs nvidia-smi on the server host.</span>
+          </div>
+        )}
         {notice && <p className="msg info">{notice}</p>}
         {error && <p className="msg-error-inline" role="alert">{error}</p>}
       </div>

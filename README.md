@@ -188,12 +188,27 @@ AI 會使用主機在 AI settings 存好的 key。要新增或更換 key，請�
 
 **安全提醒**：看板沒有登入功能。同一個網路上的任何人都能查看和修改看板，也能用主機的 key 呼叫 AI。只在信任的網路使用（不要在咖啡廳等公共 Wi-Fi），用完請按 Ctrl+C 停止伺服器。
 
-### 9. 重設 Demo 與更新程式
+### 9. 雲端託管與一鍵部署（Turso + Render，免信用卡）
+
+如果想讓組員在不同網路隨時存取看板、且主機不需要一直開著 Flask 伺服器，可用 **Turso（雲端 SQLite）+ Render（免費 Docker 方案）** 取得永久分享網址。只需 Python 3.11+（不需安裝額外 CLI 或 WSL）：
+
+```powershell
+python scripts/deploy_cloud.py
+```
+
+（若想預先匯入 LeRobot Demo 資料，可加上 `--seed-demo`；預設使用目前的 Git 分支，也可用 `--branch main` 指定。）
+
+腳本會引導輸入 **Turso Platform API token**、**Render API key**、看板名稱與共用團隊密碼（`BOARD_PASSCODE`），自動建立資料庫與網站並印出永久 `https://...onrender.com` 網址。過程中**不需要輸入任何 AI API key**：
+- 組員開啟網址並輸入一次 `BOARD_PASSCODE` 即可存取（以 `HttpOnly` Cookie 記住 30 天）。
+- 任一已解鎖的組員都能打開右上角的 **AI settings** 選擇供應商、模型並貼上 API key，設定會自動儲存在 Turso 雲端資料庫中（不靠 `backend/.env`）。可勾選存為看板預設值供全隊共用，或儲存個人設定覆蓋預設值（可隨時按 **Use board default** 還原）。
+- Render 免費方案在閒置 15 分鐘後會休眠，下次開啟時網頁會自動顯示「Waking up the server…」並重試約 30–50 秒；在雲端環境沒有 `nvidia-smi` 時，**Manage GPUs** 會自動隱藏本機 GPU 偵測按鈕。
+
+### 10. 重設 Demo 與更新程式
 
 - **重設 Demo**：再執行一次第 4 步的 `seed_demo.py`，然後在網頁按 F5。這會清除所有分工、進度、GPU 預約和用 AI 加入的任務（伺服器執行中也可以重設）。`create_empty_demo.py` 則要先停止伺服器；如果空白看板已經存在，它會要求輸入 `REPLACE` 確認，並先備份舊檔。
 - **拉取新版程式後**（`git pull`）：重新執行第 2 步的 `pip install` 和第 3 步的 `npm install`、`npm run build`，再重新啟動伺服器。不重新 build 前端的話，看到的會是舊畫面。
 
-### 10. 執行測試
+### 11. 執行測試
 
 後端自動測試（不需要 API key 或網路，AI 會換成假的模型）：
 
@@ -231,7 +246,7 @@ $env:PYTHONIOENCODING = "utf-8"
 - **`Unexpected answer from the model`**：模型偶爾會回傳格式錯誤的 JSON，再送一次即可。
 - **網頁顯示 `Frontend not built`**：執行第 3 步後重新啟動伺服器。
 - **5001 port 已被占用**：停掉另一個伺服器，或改用其他 port，例如 `$env:PORT = "5002"`，再開啟對應的網址。
-- **看板資料怪怪的或是舊資料**：依第 9 步重設 Demo。
+- **看板資料怪怪的或是舊資料**：依第 10 步重設 Demo。
 - **啟動時想關掉 AI 自動補估工時**：啟動前先在同一個視窗執行 `$env:BOARD_ESTIMATE_BACKLOG = "0"`。
 
 ## 專案文件

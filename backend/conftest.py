@@ -23,5 +23,7 @@ def no_ai_keys(monkeypatch):
         if provider.model_env:
             monkeypatch.delenv(provider.model_env, raising=False)
     monkeypatch.delenv(ai_suggest.PROVIDER_ENV, raising=False)
+    for env_key in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN", "BOARD_PASSCODE", "SESSION_SECRET"):
+        monkeypatch.delenv(env_key, raising=False)
     # No automatic backfill of AI estimates at app start-up; tests that want it ask for it.
     monkeypatch.setenv("BOARD_ESTIMATE_BACKLOG", "0")
