@@ -11,7 +11,6 @@ in the AI Assistant panel and keys are stored automatically in Turso.
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import re
@@ -122,17 +121,12 @@ def http_json(
 # ---------- Turso Platform API ----------
 
 def turso_resolve_org(token: str, preferred_org: str | None = None, urlopen=None) -> str:
+    if preferred_org and preferred_org.strip():
+        return preferred_org.strip()
     data = http_json("GET", f"{TURSO_API_BASE}/organizations", token, urlopen=urlopen)
     orgs = data if isinstance(data, list) else data.get("organizations", [])
     if not orgs:
         raise DeployError("No Turso organizations found for this API token.")
-    if preferred_org:
-        for org in orgs:
-            slug = org.get("slug") or ""
-            if slug.lower() == preferred_org.strip().lower():
-                return slug
-        available = ", ".join(o.get("slug", "") for o in orgs if o.get("slug"))
-        raise DeployError(f"Turso organization {preferred_org!r} not found (available: {available}).")
     slug = orgs[0].get("slug")
     if not slug:
         raise DeployError("Turso returned an organization without a slug.")
@@ -214,6 +208,8 @@ def seed_turso_demo(turso_url: str, turso_token: str):
 # ---------- Render REST API ----------
 
 def render_resolve_owner(token: str, preferred_owner: str | None = None, urlopen=None) -> str:
+    if preferred_owner and preferred_owner.strip().startswith(("usr-", "tea-")):
+        return preferred_owner.strip()
     data = http_json("GET", f"{RENDER_API_BASE}/owners?limit=20", token, urlopen=urlopen)
     items = data if isinstance(data, list) else data.get("owners", [])
     owners = [item.get("owner", item) for item in items if isinstance(item, dict)]
@@ -325,13 +321,13 @@ def render_wait_for_live(
 
 # ---------- CLI ----------
 
-def _prompt_secret(label: str, env_name: str, cli_value: str | None = None) -> str:
+def _prompt_value(label: str, env_name: str, cli_value: str | None = None) -> str:
     if cli_value is not None and cli_value.strip():
         return cli_value.strip()
     from_env = os.environ.get(env_name, "").strip()
     if from_env:
         return from_env
-    value = getpass.getpass(f"{label} (input hidden): ").strip()
+    value = input(f"{label}: ").strip()
     if not value:
         raise DeployError(f"{label} is required.")
     return value
@@ -354,7 +350,7 @@ def parse_args(argv=None):
         description="Provision a Turso cloud database and Render Free Docker web service in one step."
     )
     parser.add_argument("--name", help="Board / service / Turso database name (3-48 lowercase chars)")
-    parser.add_argument("--passcode", help="Shared team BOARD_PASSCODE (if omitted, prompts securely)")
+    parser.add_argument("--passcode", help="Shared team BOARD_PASSCODE")
     parser.add_argument("--repo", default=default_repo, help=f"Public GitHub repo URL (default: {default_repo})")
     parser.add_argument("--branch", default=default_branch, help=f"Git branch to deploy (default: {default_branch})")
     parser.add_argument("--turso-org", help="Turso organization slug (default: first org on token)")
@@ -372,23 +368,37 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _print_token_guidelines():
+    print("You only need two short-lived API tokens (no credit card, and no AI keys needed here):")
+    print(f"\n  1. Turso Platform API token : {TURSO_TOKENS_PAGE}  (Settings -> API Tokens -> Create Token)")
+    print("     Minimal settings:")
+    print("       - Scope       : your organization (or Full Access preset if shown)")
+    print("       - Permissions : org:read (skip if passing --turso-org), db:create, db:mint-token")
+    print("                       (add group:create only if you have no database group yet)")
+    print("       - Expiration  : 1d (or revoke after deploy; live app uses a separate DB token)")
+    print(f"\n  2. Render API key           : {RENDER_KEYS_PAGE}  (Create API Key -> My Workspace)")
+    print("     Minimal toggles (leave Workflows, Sandboxes, Shared filesystems, Monitoring, Postgres, etc. OFF):")
+    print("       - Services    : ON -> Read & Write  (to create the web service + env vars)")
+    print("       - Deploys     : ON -> Read          (to wait for live status; skip if using --no-wait)")
+    print("       - Workspaces  : ON -> Read          (to look up workspace owner ID; skip if passing --render-owner)")
+    print("       - Expiration  : 1 day (or revoke after deploy; Render does not need it once live)\n")
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     print("=== Group 22 One-Step Cloud Deploy (Turso + Render Free Tier) ===")
-    print("You only need two API tokens (no credit card, and no AI keys needed here):")
-    print(f"  1. Turso Platform API token : {TURSO_TOKENS_PAGE}  (Settings -> API Tokens -> Create Token)")
-    print(f"  2. Render API key           : {RENDER_KEYS_PAGE}")
+    _print_token_guidelines()
     if args.open_token_pages:
         webbrowser.open(TURSO_TOKENS_PAGE)
         webbrowser.open(RENDER_KEYS_PAGE)
 
     try:
-        turso_token = _prompt_secret("Turso Platform API token", "TURSO_API_TOKEN")
-        render_key = _prompt_secret("Render API key", "RENDER_API_KEY")
+        turso_token = _prompt_value("Turso Platform API token", "TURSO_API_TOKEN")
+        render_key = _prompt_value("Render API key", "RENDER_API_KEY")
         service_name = slugify_name(
             _prompt_text("Board / service name", default="group22-board", cli_value=args.name)
         )
-        passcode = _prompt_secret("Shared team passcode (BOARD_PASSCODE)", "BOARD_PASSCODE", args.passcode)
+        passcode = _prompt_value("Shared team passcode (BOARD_PASSCODE)", "BOARD_PASSCODE", args.passcode)
         repo_url = normalize_github_repo(args.repo)
 
         print("\n[1/4] Resolving Turso organization and group...")

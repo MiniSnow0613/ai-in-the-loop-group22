@@ -150,3 +150,38 @@ def test_deploy_cloud_reports_failed_deploy(monkeypatch, capsys):
     rc = deploy_cloud.main(["--name", "board-one", "--passcode", "pass123"])
     assert rc == 1
     assert "build_failed" in capsys.readouterr().err
+
+
+def test_interactive_prompts_are_visible_and_explicit_ids_skip_lookups(monkeypatch, capsys):
+    seen_urls = []
+
+    def fake_urlopen(req, timeout=30):
+        seen_urls.append(req.full_url)
+        url = req.full_url
+        if url.endswith("/organizations/explicit-org/groups"):
+            return _FakeHttpResponse({"groups": [{"name": "default"}]})
+        if url.endswith("/organizations/explicit-org/databases"):
+            return _FakeHttpResponse({"database": {"Name": "my-board", "Hostname": "my-board-explicit-org.turso.io"}})
+        if "/auth/tokens" in url:
+            return _FakeHttpResponse({"jwt": "db-jwt"})
+        if url.endswith("/services"):
+            return _FakeHttpResponse({
+                "service": {"id": "srv-2", "serviceDetails": {"url": "https://my-board.onrender.com"}},
+                "deployId": "dep-2",
+            })
+        raise AssertionError(f"Unexpected lookup URL: {url}")
+
+    answers = iter(["turso-tok", "render-tok", "my-board", "visible-pass"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    monkeypatch.delenv("TURSO_API_TOKEN", raising=False)
+    monkeypatch.delenv("RENDER_API_KEY", raising=False)
+    monkeypatch.delenv("BOARD_PASSCODE", raising=False)
+    monkeypatch.setattr(deploy_cloud.urllib.request, "urlopen", fake_urlopen)
+
+    rc = deploy_cloud.main(["--turso-org", "explicit-org", "--render-owner", "tea-123", "--no-wait"])
+    assert rc == 0
+
+    out = capsys.readouterr().out
+    assert "Services" in out and "Deploys" in out and "Workspaces" in out
+    assert "db:create" in out and "db:mint-token" in out
+    assert not any(u.endswith("/organizations") or "/owners" in u for u in seen_urls)
