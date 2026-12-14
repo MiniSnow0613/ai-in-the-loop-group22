@@ -71,6 +71,20 @@ def detect_git_defaults(cwd: Path = REPO_ROOT) -> tuple[str, str]:
     return repo, branch
 
 
+NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
+NAME_RULES = (
+    "3-48 chars; lowercase letters (a-z), digits (0-9), and hyphens (-) only; "
+    "must start and end with a letter or digit; unique on Turso & Render"
+)
+
+
+def validate_name(raw: str) -> str:
+    name = raw.strip()
+    if not NAME_PATTERN.fullmatch(name):
+        raise DeployError(f"Invalid board/service name: {NAME_RULES}.")
+    return name
+
+
 def slugify_name(raw: str) -> str:
     slug = re.sub(r"[^a-z0-9-]+", "-", raw.strip().lower()).strip("-")
     slug = re.sub(r"-{2,}", "-", slug)
@@ -333,15 +347,16 @@ def _prompt_value(label: str, env_name: str, cli_value: str | None = None) -> st
     return value
 
 
-def _prompt_text(label: str, default: str | None = None, cli_value: str | None = None) -> str:
+def _prompt_name(cli_value: str | None = None) -> str:
     if cli_value is not None and cli_value.strip():
-        return cli_value.strip()
-    suffix = f" [{default}]" if default else ""
-    raw = input(f"{label}{suffix}: ").strip()
-    value = raw or (default or "")
-    if not value:
-        raise DeployError(f"{label} is required.")
-    return value
+        return validate_name(cli_value)
+    print(f"\nBoard / service name rules: {NAME_RULES}.")
+    while True:
+        raw = input("Board / service name (e.g. lab-board-1): ")
+        try:
+            return validate_name(raw)
+        except DeployError as exc:
+            print(f"  {exc}")
 
 
 def parse_args(argv=None):
@@ -349,7 +364,10 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Provision a Turso cloud database and Render Free Docker web service in one step."
     )
-    parser.add_argument("--name", help="Board / service / Turso database name (3-48 lowercase chars)")
+    parser.add_argument(
+        "--name",
+        help="Board / service / Turso database name (3-48 chars: lowercase a-z, 0-9, hyphens '-', start/end alphanumeric)",
+    )
     parser.add_argument("--passcode", help="Shared team BOARD_PASSCODE")
     parser.add_argument("--repo", default=default_repo, help=f"Public GitHub repo URL (default: {default_repo})")
     parser.add_argument("--branch", default=default_branch, help=f"Git branch to deploy (default: {default_branch})")
@@ -369,19 +387,20 @@ def parse_args(argv=None):
 
 
 def _print_token_guidelines():
-    print("You only need two short-lived API tokens (no credit card, and no AI keys needed here):")
+    print("You only need two API tokens (no credit card, and no AI keys needed here; revoke both after deploy):")
     print(f"\n  1. Turso Platform API token : {TURSO_TOKENS_PAGE}  (Settings -> API Tokens -> Create Token)")
-    print("     Minimal settings:")
-    print("       - Scope       : your organization (or Full Access preset if shown)")
-    print("       - Permissions : org:read (skip if passing --turso-org), db:create, db:mint-token")
-    print("                       (add group:create only if you have no database group yet)")
-    print("       - Expiration  : 1d (or revoke after deploy; live app uses a separate DB token)")
-    print(f"\n  2. Render API key           : {RENDER_KEYS_PAGE}  (Create API Key -> My Workspace)")
-    print("     Minimal toggles (leave Workflows, Sandboxes, Shared filesystems, Monitoring, Postgres, etc. OFF):")
-    print("       - Services    : ON -> Read & Write  (to create the web service + env vars)")
-    print("       - Deploys     : ON -> Read          (to wait for live status; skip if using --no-wait)")
-    print("       - Workspaces  : ON -> Read          (to look up workspace owner ID; skip if passing --render-owner)")
-    print("       - Expiration  : 1 day (or revoke after deploy; Render does not need it once live)\n")
+    print("       - Name             : any label (e.g. deploy-script)")
+    print("       - Group (optional) : All groups (organization-scoped)")
+    print(f"\n  2. Render API key           : {RENDER_KEYS_PAGE}  (Create API Key -> select your workspace)")
+    print("     Leave Workflows, Sandboxes, Shared filesystems, Monitoring, Postgres, Key Value OFF; enable ONLY:")
+    print("       - Services   -> ON:")
+    print("           * Web and private services, static sites, background workers, and cron jobs : Read & write")
+    print("           * Environment variables and secret files                                      : Read & write")
+    print("       - Deploys    -> ON (skip if using --no-wait):")
+    print("           * Deployment information                                                      : Read")
+    print("           * Run deployments                                                             : — (leave unset)")
+    print("       - Workspaces -> ON (skip if passing --render-owner ID):")
+    print("           * Read (to look up your workspace owner ID)\n")
 
 
 def main(argv=None) -> int:
@@ -395,9 +414,7 @@ def main(argv=None) -> int:
     try:
         turso_token = _prompt_value("Turso Platform API token", "TURSO_API_TOKEN")
         render_key = _prompt_value("Render API key", "RENDER_API_KEY")
-        service_name = slugify_name(
-            _prompt_text("Board / service name", default="group22-board", cli_value=args.name)
-        )
+        service_name = _prompt_name(cli_value=args.name)
         passcode = _prompt_value("Shared team passcode (BOARD_PASSCODE)", "BOARD_PASSCODE", args.passcode)
         repo_url = normalize_github_repo(args.repo)
 

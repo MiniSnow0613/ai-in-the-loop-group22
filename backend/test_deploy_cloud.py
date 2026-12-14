@@ -14,7 +14,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import deploy_cloud  # noqa: E402
 
 
-def test_normalize_github_repo_and_slugify_name():
+def test_normalize_github_repo_and_validate_name():
     assert (
         deploy_cloud.normalize_github_repo("git@github.com:MiniSnow0613/ai-in-the-loop-group22.git")
         == "https://github.com/MiniSnow0613/ai-in-the-loop-group22"
@@ -23,9 +23,10 @@ def test_normalize_github_repo_and_slugify_name():
         deploy_cloud.normalize_github_repo("https://github.com/MiniSnow0613/ai-in-the-loop-group22.git/")
         == "https://github.com/MiniSnow0613/ai-in-the-loop-group22"
     )
-    assert deploy_cloud.slugify_name("  Group22 Lab_Board! ") == "group22-lab-board"
-    with pytest.raises(deploy_cloud.DeployError):
-        deploy_cloud.slugify_name("ab")
+    assert deploy_cloud.validate_name("  lab-board-1  ") == "lab-board-1"
+    for bad in ("ab", "Bad_Name", "-bad", "bad-", "a" * 49):
+        with pytest.raises(deploy_cloud.DeployError):
+            deploy_cloud.validate_name(bad)
 
 
 class _FakeHttpResponse:
@@ -171,7 +172,8 @@ def test_interactive_prompts_are_visible_and_explicit_ids_skip_lookups(monkeypat
             })
         raise AssertionError(f"Unexpected lookup URL: {url}")
 
-    answers = iter(["turso-tok", "render-tok", "my-board", "visible-pass"])
+    # Includes an invalid name first to verify _prompt_name re-prompts cleanly
+    answers = iter(["turso-tok", "render-tok", "Bad_Name", "my-board", "visible-pass"])
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
     monkeypatch.delenv("TURSO_API_TOKEN", raising=False)
     monkeypatch.delenv("RENDER_API_KEY", raising=False)
@@ -182,6 +184,11 @@ def test_interactive_prompts_are_visible_and_explicit_ids_skip_lookups(monkeypat
     assert rc == 0
 
     out = capsys.readouterr().out
-    assert "Services" in out and "Deploys" in out and "Workspaces" in out
-    assert "db:create" in out and "db:mint-token" in out
+    assert "All groups (organization-scoped)" in out
+    assert "Web and private services, static sites, background workers, and cron jobs" in out
+    assert "Environment variables and secret files" in out
+    assert "Deployment information" in out
+    assert "Run deployments" in out
+    assert "Workspaces" in out
+    assert "3-48 chars" in out
     assert not any(u.endswith("/organizations") or "/owners" in u for u in seen_urls)
