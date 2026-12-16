@@ -25,3 +25,5 @@ def no_ai_keys(monkeypatch):
     monkeypatch.delenv(ai_suggest.PROVIDER_ENV, raising=False)
     # No automatic backfill of AI estimates at app start-up; tests that want it ask for it.
     monkeypatch.setenv("BOARD_ESTIMATE_BACKLOG", "0")
+    # No nvidia-smi calls: results must not depend on the developer's GPU.
+    monkeypatch.setenv("BOARD_LOCAL_GPUS", "0")

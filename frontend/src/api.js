@@ -122,6 +122,11 @@ export function deleteGpu(gpuId) {
   return request(`/api/gpus/${encodeURIComponent(gpuId)}`, { method: "DELETE" });
 }
 
+/** Live use of the server machine's GPUs (nvidia-smi), linked to the board's GPUs. */
+export function fetchLocalGpus() {
+  return request("/api/gpus/local");
+}
+
 /** Add the GPUs nvidia-smi finds on the machine running the server. */
 export function detectGpus() {
   return request("/api/gpus/detect", { method: "POST" });

@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS gpus (
     id        TEXT PRIMARY KEY,
     name      TEXT NOT NULL,
     memory_gb INTEGER,
+    model     TEXT,
     active    INTEGER NOT NULL DEFAULT 1,
     position  INTEGER NOT NULL DEFAULT 0
 );
@@ -125,6 +126,10 @@ ADDED_TASK_COLUMNS = {
     "work_estimate_reason": "TEXT",
     "estimate_gpu_wanted": "INTEGER",
     "estimate_work_wanted": "INTEGER",
+}
+
+ADDED_GPU_COLUMNS = {
+    "model": "TEXT",  # e.g. "NVIDIA GeForce RTX 4090", filled by "Detect GPUs"
 }
 
 ESTIMATE_PARTS = ("gpu", "work")
@@ -193,6 +198,10 @@ def init_db(db_path):
         for col, col_type in ADDED_TASK_COLUMNS.items():
             if col not in existing:
                 conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {col_type}")
+        gpu_columns = {r["name"] for r in conn.execute("PRAGMA table_info(gpus)")}
+        for col, col_type in ADDED_GPU_COLUMNS.items():
+            if col not in gpu_columns:
+                conn.execute(f"ALTER TABLE gpus ADD COLUMN {col} {col_type}")
         migrate_legacy_dependencies(conn)
 
         if conn.execute("SELECT 1 FROM meta WHERE key = 'seeded'").fetchone() is None:
@@ -568,7 +577,7 @@ BACKLOG_PAUSE_SECONDS = 3  # between backfill calls, to stay under free-plan rat
 BACKLOG_STOP_CODES = {"missing_key", "invalid_key", "invalid_provider", "insufficient_credits", "forbidden"}
 
 
-def run_task_estimate(db_path, suggester, task_id):
+def run_task_estimate(db_path, suggester, task_id, monitor=None):
     """Ask the AI about one task (GPU need and human workload) and store the answer.
 
     Runs outside any request, so it opens its own connection. Only a task whose
@@ -587,7 +596,9 @@ def run_task_estimate(db_path, suggester, task_id):
         if row is None:
             return None
         try:
-            est = suggester.estimate_task(row["title"], row["description"] or "")
+            # The team's GPUs (count, model, memory) make the GPU-hours estimate fit the hardware.
+            hardware = gpu.hardware_summary(conn, monitor)
+            est = suggester.estimate_task(row["title"], row["description"] or "", hardware=hardware)
         except SuggestionError as e:
             error = e
             conn.execute(
@@ -656,7 +667,7 @@ ORDER BY position, id
 """
 
 
-def run_estimate_backlog(db_path, suggester, pause=BACKLOG_PAUSE_SECONDS, sleep=time.sleep):
+def run_estimate_backlog(db_path, suggester, pause=BACKLOG_PAUSE_SECONDS, sleep=time.sleep, monitor=None):
     """Fill in missing AI estimates (GPU need, work hours, difficulty) for unfinished tasks.
 
     Runs once in the background when the server starts with an API key. Tasks
@@ -691,11 +702,11 @@ def run_estimate_backlog(db_path, suggester, pause=BACKLOG_PAUSE_SECONDS, sleep=
             sleep(pause)
         if not mark_pending(task_id, gpu_open, work_open):
             continue  # finished, deleted, or estimated meanwhile
-        error = run_task_estimate(db_path, suggester, task_id)
+        error = run_task_estimate(db_path, suggester, task_id, monitor=monitor)
         if error and error.code == "rate_limited":
             sleep(error.retry_after if error.retry_after is not None else 30)
             if mark_pending(task_id, gpu_open, work_open):
-                error = run_task_estimate(db_path, suggester, task_id)
+                error = run_task_estimate(db_path, suggester, task_id, monitor=monitor)
         if error and error.code in BACKLOG_STOP_CODES:
             break
 
@@ -710,7 +721,7 @@ ENV_FILE_LOCK = threading.Lock()
 
 
 def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_runner=None,
-               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None):
+               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None, gpu_monitor=None):
     app = Flask(__name__, static_folder=None)
     # Where the AI settings dialog saves the provider and keys (tests pass a temp file).
     app.config["ENV_PATH"] = str(env_path or LOCAL_ENV_PATH)
@@ -724,6 +735,12 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     app.config["SUGGESTER"] = suggester or AiSuggester(environ=load_local_env(app.config["ENV_PATH"]))
     # Tests run GPU estimates inline; the server runs them on a background thread.
     app.config["GPU_ESTIMATE_RUNNER"] = gpu_estimate_runner or run_in_background
+    # Live use of this machine's GPUs (nvidia-smi). BOARD_LOCAL_GPUS=0 turns it off,
+    # which the tests do in conftest.py so no test depends on the developer's GPU.
+    if gpu_monitor is None:
+        local_on = os.environ.get("BOARD_LOCAL_GPUS", "1").strip() != "0"
+        gpu_monitor = gpu.LocalGpuMonitor() if local_on else gpu.LocalGpuMonitor(query=gpu.no_local_gpus)
+    app.config["GPU_MONITOR"] = gpu_monitor
     init_db(app.config["DB_PATH"])
 
     def db():
@@ -1052,7 +1069,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         )
         conn.commit()
         app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_task_estimate(app.config["DB_PATH"], app.config["SUGGESTER"], task_id)
+            lambda: run_task_estimate(app.config["DB_PATH"], app.config["SUGGESTER"], task_id,
+                                      monitor=app.config["GPU_MONITOR"])
         )
 
     def request_estimate(task_id, parts):
@@ -1186,7 +1204,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         ]
         members = [r["name"] for r in db().execute("SELECT name FROM members ORDER BY position, id")]
         try:
-            result = app.config["SUGGESTER"].suggest(description, board_tasks, members)
+            hardware = gpu.hardware_summary(db(), app.config["GPU_MONITOR"])
+            result = app.config["SUGGESTER"].suggest(description, board_tasks, members, hardware=hardware)
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
         tasks = result["tasks"]
@@ -1263,7 +1282,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
 
     # ---------- GPU list and bookings (rules in gpu.py) ----------
     # Tests pass a fake detector; the real one runs nvidia-smi on this machine.
-    gpu.register_gpu_routes(app, db, build_board, now_iso, detector=gpu_detector or gpu.detect_local_gpus)
+    gpu.register_gpu_routes(app, db, build_board, now_iso, detector=gpu_detector or gpu.detect_local_gpus,
+                            monitor=gpu_monitor)
 
     # Serve the built React app (npm run build) so one URL is enough.
     @app.get("/", defaults={"path": ""})
@@ -1284,7 +1304,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     # theirs filled in automatically, one by one in the background.
     if estimate_backlog and can_estimate():
         app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_estimate_backlog(app.config["DB_PATH"], app.config["SUGGESTER"], pause=backlog_pause)
+            lambda: run_estimate_backlog(app.config["DB_PATH"], app.config["SUGGESTER"], pause=backlog_pause,
+                                         monitor=gpu_monitor)
         )
 
     return app

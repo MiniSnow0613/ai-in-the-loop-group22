@@ -6,9 +6,20 @@ import {
   deleteGpu,
   detectGpus,
   fetchGpuSchedule,
+  fetchLocalGpus,
   updateBooking,
   updateGpu,
 } from "./api.js";
+import {
+  formatMb,
+  liveByBoardGpu,
+  liveDetail,
+  liveLabel,
+  liveState,
+  liveSummary,
+  missingFromBoard,
+  shortModel,
+} from "./localGpu.js";
 import {
   ACTIVE_BOOKING,
   addMinutes,
@@ -121,7 +132,29 @@ function Block({ item, day, kind, label, title, selected, dragging, conflict, on
   );
 }
 
-function GpuRow({ gpu, day, blocks, now, busy, onPickTime, onRenameGpu, renderBlock }) {
+/**
+ * Live use of a GPU on the server machine, as a strip along the bottom of today's
+ * row: from the first time the server saw it busy until now. Red when no booking
+ * covers it (someone is using the GPU without booking).
+ */
+function LiveStrip({ live, day, now }) {
+  if (!live?.busy || !sameDay(day, now)) return null;
+  const nowMin = minutesFrom(day, toTimeString(now));
+  const since = live.busySince ? Math.max(0, minutesFrom(day, live.busySince)) : nowMin;
+  // At least a sliver, so a job seen for the first time is still visible.
+  const left = Math.min(since, nowMin - 10);
+  const state = liveState(live);
+  return (
+    <span
+      className={`gpu-live ${state}`}
+      style={{ left: pct(Math.max(0, left)), width: pct(Math.max(10, nowMin - Math.max(0, left))) }}
+      title={liveDetail(live)}
+      aria-hidden="true"
+    />
+  );
+}
+
+function GpuRow({ gpu, day, blocks, now, busy, live, onPickTime, onRenameGpu, renderBlock }) {
   const trackRef = useRef(null);
   const inputRef = useRef(null);
   const cancelledRef = useRef(false);
@@ -182,11 +215,17 @@ function GpuRow({ gpu, day, blocks, now, busy, onPickTime, onRenameGpu, renderBl
           >
             <strong>{short}</strong>
             <span className="muted">
-              {[host, gpu.memoryGb ? `${gpu.memoryGb} GB` : null, gpu.active ? null : "Deactivated"]
+              {[host, shortModel(gpu.model), gpu.memoryGb ? `${gpu.memoryGb} GB` : null, gpu.active ? null : "Deactivated"]
                 .filter(Boolean)
                 .join(" · ") || " "}
             </span>
           </button>
+        )}
+        {live && (
+          <span className={`gpu-live-status ${liveState(live)}`} title={liveDetail(live)}>
+            <span className="gpu-live-dot" aria-hidden="true" />
+            {liveLabel(live)}
+          </span>
         )}
       </div>
       <div
@@ -203,6 +242,7 @@ function GpuRow({ gpu, day, blocks, now, busy, onPickTime, onRenameGpu, renderBl
         }}
       >
         {blocks.map(renderBlock)}
+        <LiveStrip live={live} day={day} now={now} />
         {sameDay(day, now) && (
           <span className="gpu-now" style={{ left: pct(minutesFrom(day, toTimeString(now))) }} aria-hidden="true" />
         )}
@@ -661,16 +701,20 @@ function ManageGpus({ schedule, onApply, onClose }) {
             className="btn"
             disabled={busy}
             onClick={() =>
-              run(detectGpus, (resp) =>
-                resp.added.length > 0
-                  ? `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}, added ${resp.added.join(", ")}.`
-                  : `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}. All are already in the list.`,
-              )
+              run(detectGpus, (resp) => {
+                const found = `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}`;
+                const updated = resp.updated?.length ? ` Updated model and memory of ${resp.updated.join(", ")}.` : "";
+                return resp.added.length > 0
+                  ? `${found}, added ${resp.added.join(", ")}.${updated}`
+                  : `${found}. All are already in the list.${updated}`;
+              })
             }
           >
             Detect GPUs on this machine
           </button>
-          <span className="muted">Runs nvidia-smi on the server host.</span>
+          <span className="muted">
+            Runs nvidia-smi on the server host. The model and memory also tell the AI how long training takes.
+          </span>
         </div>
         {notice && <p className="msg info">{notice}</p>}
         {error && <p className="msg-error-inline" role="alert">{error}</p>}
@@ -710,22 +754,37 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
     }
   }, []);
 
+  // Live use of the server machine's GPUs; null while unknown. Never blocks the schedule.
+  const [local, setLocal] = useState(null);
+  const loadLocal = useCallback(async () => {
+    try {
+      setLocal(await fetchLocalGpus());
+    } catch {
+      setLocal(null);
+    }
+  }, []);
+
   useEffect(() => {
     load();
+    loadLocal();
     const timer = setInterval(() => {
       // A poll in the middle of a drag would snap the block back.
-      if (document.visibilityState === "visible" && !dragRef.current) load();
+      if (document.visibilityState === "visible" && !dragRef.current) {
+        load();
+        loadLocal();
+      }
       setNow(new Date());
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, loadLocal]);
 
   const apply = useCallback(
     (resp) => {
       setSchedule(resp.schedule);
       onBoard(resp.board);
+      loadLocal(); // GPUs added or renamed change which board GPU each live GPU belongs to
     },
-    [onBoard],
+    [onBoard, loadLocal],
   );
 
   const tasksById = new Map(board.tasks.map((t) => [t.id, t]));
@@ -792,6 +851,9 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
   const selected = schedule.bookings.find((b) => b.id === selectedId);
   const need = unbookedTasks(board.tasks);
   const isToday = sameDay(day, now);
+  const liveByGpu = liveByBoardGpu(local);
+  const missingLocal = missingFromBoard(local);
+  const unbookedLive = (local?.gpus ?? []).filter((g) => liveState(g) === "unbooked");
 
   // ---------- dragging blocks ----------
 
@@ -1056,10 +1118,62 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
             </button>
           )}
           <span className="gpu-spacer" />
+          {local && (
+            <span
+              className="gpu-live-source muted"
+              title={
+                local.available
+                  ? `Read with nvidia-smi on ${local.host} every few seconds. Last check ${local.checkedAt.replace("T", " ")}.`
+                  : local.error || "Live GPU use is unavailable."
+              }
+            >
+              {local.available
+                ? `Live use: ${local.host} · ${local.gpus.length} GPU${local.gpus.length === 1 ? "" : "s"}`
+                : "Live use unavailable"}
+            </span>
+          )}
           <button type="button" className="btn" onClick={() => setManageOpen(true)}>
             Manage GPUs
           </button>
         </div>
+
+        {unbookedLive.length > 0 && (
+          <p className="msg-warning" role="status">
+            In use without a booking right now:{" "}
+            {unbookedLive.map((g) => `${g.name} (${liveSummary(g)})`).join(", ")}. Book the time so others can see it.
+          </p>
+        )}
+        {missingLocal.length > 0 && (
+          <div className="gpu-local-missing">
+            <span>
+              This server has {missingLocal.length} GPU{missingLocal.length === 1 ? "" : "s"} not on the schedule:{" "}
+              {missingLocal
+                .map((g) => [g.name, shortModel(g.model), formatMb(g.memoryTotalMb)].filter(Boolean).join(" · "))
+                .join(", ")}
+              .
+            </span>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setActionError("");
+                try {
+                  const resp = await detectGpus();
+                  apply(resp);
+                  setNotice(`Added ${resp.added.join(", ") || "no new GPUs"}.`);
+                } catch (err) {
+                  setActionError(err.message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Add to schedule
+            </button>
+          </div>
+        )}
 
         <div className="gpu-scroll">
           <div className={`gpu-grid ${drag ? "is-dragging" : ""}`}>
@@ -1079,6 +1193,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
                 blocks={blocks.filter((b) => b.gpuId === g.id)}
                 now={now}
                 busy={busy}
+                live={liveByGpu.get(g.id)}
                 onRenameGpu={handleRenameGpu}
                 renderBlock={renderBlock}
                 onPickTime={(gpuId, start) => {
@@ -1107,6 +1222,18 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
             <span className="gpu-swatch now" aria-hidden="true" />
             Now
           </span>
+          {local?.available && (
+            <>
+              <span>
+                <span className="gpu-swatch live busy" aria-hidden="true" />
+                In use now (nvidia-smi)
+              </span>
+              <span>
+                <span className="gpu-swatch live unbooked" aria-hidden="true" />
+                In use, not booked
+              </span>
+            </>
+          )}
         </div>
 
         <div className="gpu-lower">

@@ -162,6 +162,12 @@ API key 只能在網頁的 **AI settings** 設定。`$env:GROQ_API_KEY` 這類�
 4. 點一筆預約可以 **Start job**，結束後按 **Mark finished**。
 5. 右上方的 **Manage GPUs** 可以新增、改名、停用或刪除 GPU。
 
+**本機 GPU**：伺服器所在的電腦如果有 NVIDIA GPU，GPU schedule 會每幾秒用 `nvidia-smi` 讀取它們的型號、記憶體 (VRAM)、使用率和正在跑的程式。
+
+- 本機有 GPU 還不在排程上時，上方會出現 **Add to schedule**（同 Manage GPUs 裡的 **Detect GPUs on this machine**），把它們以 `電腦名稱 / GPU 0` 加入，並記下型號和記憶體。
+- 每張本機 GPU 的名稱下方顯示 `Idle` 或 `In use · 使用率 · 已用 / 總記憶體`；使用中時，今天那一列底部會有一條斜紋，從伺服器第一次看到它在忙到現在。沒有預約卻在使用時會變紅，並在上方提醒「In use without a booking」。這只是顯示，不會自動建立或移動預約。
+- AI 估計 GPU 時數時，會收到團隊 GPU 的數量、型號和記憶體（排程上啟用中的 GPU；如果都沒有型號和記憶體資訊，就用本機偵測到的 GPU），小顯卡或記憶體不夠時會估得比較久。
+
 **多人同步**：用兩個瀏覽器（例如 Chrome 和 Edge）同時開 [http://localhost:5001](http://localhost:5001)。在其中一個移動卡片或完成任務，另一個約 5 秒內會更新。
 
 ### 8. 讓組員從其他電腦連線（同一個網路）

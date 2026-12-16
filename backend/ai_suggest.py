@@ -350,6 +350,11 @@ GPU_RULES = """- "gpu": whether the task itself needs GPU compute, and roughly f
     or rendering. Planning, writing, reviewing, meetings, and small data cleaning are false.
   - "hours": estimated total GPU hours for the whole task, a number from 0.5 to 336.
     Use null when "needed" is false.
+  - Estimate for the team's GPUs given as "Team GPUs" in the message (count, model, memory).
+    A small or older GPU is slower than a large data-center GPU, and a model or batch that does
+    not fit in one GPU's memory needs smaller batches, gradient accumulation, or offloading,
+    which takes longer. Several GPUs can share the work, but "hours" is still the total over all
+    GPUs. When the team's GPUs are unknown, assume one modern 24 GB GPU.
   - "reason": one short phrase explaining the estimate."""
 
 # AI work hours are snapped to this scale (see normalize_work): estimates only need the
@@ -469,9 +474,15 @@ class SuggestionError(Exception):
 
 # ---------- prompt ----------
 
-def build_messages(description, existing_tasks, members=None):
+def hardware_line(hardware):
+    """The "Team GPUs" line of a prompt (hardware: gpu.hardware_summary() text or None)."""
+    return f"Team GPUs: {hardware or 'unknown'}"
+
+
+def build_messages(description, existing_tasks, members=None, hardware=None):
     """existing_tasks: iterable of dicts with id, title, status and optionally assignee.
-    members: every member name on the board; when None, the assignees of the tasks."""
+    members: every member name on the board; when None, the assignees of the tasks.
+    hardware: the team's GPUs (gpu.hardware_summary()), for the GPU-hours estimate."""
     existing_tasks = list(existing_tasks)
     members = members_of(existing_tasks) if members is None else list(members)
     lines = [
@@ -480,7 +491,8 @@ def build_messages(description, existing_tasks, members=None):
     ]
     board = "\n".join(lines) if lines else "(none)"
     user = (
-        f"Team members: {', '.join(members) if members else '(none)'}\n\n"
+        f"Team members: {', '.join(members) if members else '(none)'}\n"
+        f"{hardware_line(hardware)}\n\n"
         "Existing board tasks (id | title | status | assignee):\n"
         f"{board}\n\n"
         "Work description:\n"
@@ -489,8 +501,8 @@ def build_messages(description, existing_tasks, members=None):
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
 
-def build_estimate_messages(title, description):
-    user = f"Task title: {title}\nTask description: {description or '(none)'}"
+def build_estimate_messages(title, description, hardware=None):
+    user = f"Task title: {title}\nTask description: {description or '(none)'}\n{hardware_line(hardware)}"
     return [{"role": "system", "content": TASK_ESTIMATE_PROMPT}, {"role": "user", "content": user}]
 
 
@@ -1154,17 +1166,19 @@ class AiSuggester:
             )
         return provider, key
 
-    def suggest(self, description, existing_tasks, members=None):
+    def suggest(self, description, existing_tasks, members=None, hardware=None):
         """{"tasks": [...], "reply": None}, or {"tasks": [], "reply": <fixed text>} when
         the message is not machine learning experiment work to plan (see parse_suggestions)."""
         provider, key = self._provider_and_key()
         existing_tasks = list(existing_tasks)
-        content = call_chat(provider, build_messages(description, existing_tasks, members), key, urlopen=self._urlopen)
+        messages = build_messages(description, existing_tasks, members, hardware)
+        content = call_chat(provider, messages, key, urlopen=self._urlopen)
         return parse_suggestions(content, description, existing_tasks, members)
 
-    def estimate_task(self, title, description):
-        """{"gpu": ... or None, "work": ... or None} for one task, from a single call."""
+    def estimate_task(self, title, description, hardware=None):
+        """{"gpu": ... or None, "work": ... or None} for one task, from a single call.
+        hardware: the team's GPUs (gpu.hardware_summary()), or None when unknown."""
         provider, key = self._provider_and_key()
-        content = call_chat(provider, build_estimate_messages(title, description), key, urlopen=self._urlopen,
-                            temperature=ESTIMATE_TEMPERATURE)
+        content = call_chat(provider, build_estimate_messages(title, description, hardware), key,
+                            urlopen=self._urlopen, temperature=ESTIMATE_TEMPERATURE)
         return parse_task_estimate(content)

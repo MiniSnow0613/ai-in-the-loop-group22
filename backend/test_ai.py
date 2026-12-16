@@ -29,7 +29,7 @@ class FakeSuggester:
         return {"configured": self._configured, "provider": "openrouter", "providerName": self.provider_name,
                 "model": self.model, "keyEnv": "OPENROUTER_API_KEY"}
 
-    def suggest(self, description, existing_tasks, members=None):
+    def suggest(self, description, existing_tasks, members=None, hardware=None):
         self.calls.append((description, list(existing_tasks)))
         if self.error:
             raise self.error

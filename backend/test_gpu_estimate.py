@@ -27,10 +27,10 @@ class FakeEstimator:
         return {"configured": self._configured, "provider": "groq", "providerName": self.provider_name,
                 "model": self.model, "keyEnv": "GROQ_API_KEY"}
 
-    def suggest(self, description, existing_tasks, members=None):
+    def suggest(self, description, existing_tasks, members=None, hardware=None):
         return {"tasks": ai_suggest.normalize_tasks(self.tasks), "reply": None}
 
-    def estimate_task(self, title, description):
+    def estimate_task(self, title, description, hardware=None):
         self.estimate_calls.append((title, description))
         if self.error:
             raise self.error

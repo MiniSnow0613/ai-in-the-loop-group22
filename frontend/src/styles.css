@@ -1852,6 +1852,93 @@ p {
   border-radius: 0;
 }
 
+/* Live use of the server machine's GPUs (nvidia-smi), see localGpu.js. */
+.gpu-live {
+  position: absolute;
+  bottom: 1px;
+  height: 5px;
+  border-radius: 3px;
+  z-index: 2;
+  pointer-events: auto;
+}
+
+.gpu-live.busy,
+.gpu-swatch.live.busy {
+  background: repeating-linear-gradient(135deg, var(--gpu-running-bg) 0 4px, transparent 4px 7px);
+  border: 1px solid var(--gpu-running-bg);
+}
+
+.gpu-live.unbooked,
+.gpu-swatch.live.unbooked {
+  background: repeating-linear-gradient(135deg, var(--dot-done) 0 4px, transparent 4px 7px);
+  border: 1px solid var(--dot-done);
+}
+
+.gpu-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  font-size: 0.7rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gpu-live-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.gpu-live-status.busy .gpu-live-dot {
+  background: var(--gpu-running-bg);
+}
+
+.gpu-live-status.unbooked {
+  color: var(--danger-text);
+  font-weight: 600;
+}
+
+.gpu-live-status.unbooked .gpu-live-dot {
+  background: var(--dot-done);
+}
+
+/* Use and bookings disagree, but someone did book: a nudge, not an alarm. */
+.gpu-live.notStarted {
+  background: repeating-linear-gradient(135deg, var(--gpu-booked-line) 0 4px, transparent 4px 7px);
+  border: 1px solid var(--gpu-booked-line);
+}
+
+.gpu-live-status.notStarted,
+.gpu-live-status.idleRunning {
+  color: var(--gpu-booked-text);
+  font-weight: 600;
+}
+
+.gpu-live-status.notStarted .gpu-live-dot {
+  background: var(--gpu-booked-line);
+}
+
+.gpu-live-source {
+  font-size: 0.76rem;
+}
+
+.gpu-local-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 0.82rem;
+  padding: 6px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
 .gpu-lower {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(240px, 1fr);

@@ -295,7 +295,7 @@ def test_backfill_waits_and_retries_after_a_rate_limit(tmp_path):
     from ai_suggest import SuggestionError
 
     class Flaky(FakeEstimator):
-        def estimate_task(self, title, description):
+        def estimate_task(self, title, description, hardware=None):
             self.estimate_calls.append((title, description))
             if len(self.estimate_calls) == 1:
                 raise SuggestionError("rate_limited", "Slow down.", 429, retry_after=0)
