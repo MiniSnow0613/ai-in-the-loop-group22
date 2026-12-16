@@ -78,6 +78,6 @@
 **Why:** With two sources, a variable left in the PowerShell window overwrote the provider and key saved in AI settings on every restart, and `flask run` did not read `.env` at all. One source means what the user saved is what the server uses.
 **Alternatives considered:** Keep both and let `.env` win. Rejected: users still could not tell which value was in use, and the README had to explain two setups.
 
-## 2026-11-25 — Transfer code steward
+## 2026-12-16 — Transfer code steward
 **What:** Handed over the code steward role from wachsu to YinXuan1223.
 **Why:** Routine role rotation / workload balancing.
