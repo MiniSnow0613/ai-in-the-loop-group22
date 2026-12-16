@@ -21,7 +21,9 @@ We are building a tool to make these dependencies and handoffs explicit, rather 
 
 ## 安裝與執行
 
-以下步驟從零開始把專案跑起來，適用於 **Windows PowerShell**。除了第 1 步，所有指令都在專案根目錄（同時看得到 `backend` 和 `frontend` 的資料夾）執行。
+以下步驟從零開始把專案跑起來，適用於 **Windows PowerShell**（macOS / Linux 的對應指令見第 0 步最後）。除了第 1 步，所有指令都在專案根目錄（同時看得到 `backend` 和 `frontend` 的資料夾）執行。
+
+照順序做完第 0–5 步就能在瀏覽器看到 Demo 看板，不需要 API key；第 6 步才需要 key。所有用到的環境變數列在「[環境變數一覽](#環境變數一覽)」。
 
 ### 0. 需要的工具
 
@@ -43,6 +45,15 @@ npm --version
 - `py -3`（python.org 安裝程式附的 Python launcher）
 - `python.exe` 的完整路徑，例如 Miniconda／Anaconda 的 `C:\Users\<你的帳號>\miniconda3\python.exe`
 - 重新從 python.org 安裝，並勾選 **Add python.exe to PATH**
+
+**macOS / Linux**：步驟相同，只有路徑和設定環境變數的寫法不同。
+
+| Windows PowerShell | macOS / Linux（bash、zsh） |
+|---|---|
+| `python -m venv backend\.venv` | `python3 -m venv backend/.venv` |
+| `.\backend\.venv\Scripts\python.exe` | `backend/.venv/bin/python` |
+| `$env:BOARD_DB_PATH = "backend\data\board_demo.db"` | `export BOARD_DB_PATH=backend/data/board_demo.db` |
+| `$env:PORT = "5001"` | `export PORT=5001` |
 
 ### 1. 下載專案
 
@@ -99,7 +110,7 @@ $env:PORT = "5001"
 
 看到伺服器開始執行後，用瀏覽器開啟 [http://localhost:5001](http://localhost:5001)。使用期間這個 PowerShell 視窗要保持開著，按 Ctrl+C 會停止伺服器。
 
-之後在新的 PowerShell 視窗重新啟動時，一樣執行這三行即可。
+之後在新的 PowerShell 視窗重新啟動時，一樣執行這三行即可。`$env:` 設定的變數只對這個視窗有效。沒有設定 `BOARD_DB_PATH` 時會使用空的 `backend\data\board.db`，不是 Demo 看板；沒有設定 `PORT` 時是 5000。
 
 ### 6. 設定 AI 的 API key（在網頁上貼）
 
@@ -121,7 +132,7 @@ API key 只能在網頁的 **AI settings** 設定。`$env:GROQ_API_KEY` 這類�
 
 **關於 key**
 - key 只由 Flask 後端讀取，不會傳到瀏覽器。儲存後 AI settings 只會顯示 `Key saved`；貼上新的 key 會取代舊的。
-- 設定會存在 `backend\.env`（已被 Git 忽略），之後每次啟動都會自動讀取，所以只需要貼一次。刪除 `backend\.env` 就能清掉存好的 key。
+- 設定會存在 `backend\.env`（已被 Git 忽略），變數名稱是 `AI_PROVIDER`、`<供應商>_API_KEY` 和 `<供應商>_MODEL`（見「[環境變數一覽](#環境變數一覽)」）。之後每次啟動都會自動讀取，所以只需要貼一次。刪除 `backend\.env` 就能清掉存好的 key。
 - 請不要把 key 寫進程式碼、文件或提交到 Git。
 - 也可以選 **Google Gemini**（key 從 [Google AI Studio](https://aistudio.google.com/apikey) 申請）或 **OpenRouter**（key 從 [OpenRouter](https://openrouter.ai) 申請）。這兩者的回答沒有經過 prompt 測試驗證。Gemini 免費方案的輸入可能被 Google 用來改善產品，請不要輸入機密資訊。
 - 選單只會列出免費模型；OpenRouter 只能選 `:free` 結尾的模型和 `openrouter/free`。Groq 和 Gemini 只要沒有在它們的後台綁定付款方式就不會收費，超過免費額度只會出現 `Rate limited`。
@@ -201,13 +212,18 @@ AI 會使用主機在 AI settings 存好的 key。要新增或更換 key，請�
 .\backend\.venv\Scripts\python.exe -m pytest backend
 ```
 
-前端單元測試：
+最後一行應該只有 `passed`，沒有 `failed` 或 `error`。測試使用暫存的資料庫和暫存的 `.env`，不會動到 Demo 看板或你存好的 key。
+
+前端單元測試和建置檢查：
 
 ```powershell
 cd frontend
 npm test
+npm run build
 cd ..
 ```
+
+`npm test` 應顯示 `fail 0`，`npm run build` 應以 `built in ...` 結束。
 
 用真實 Groq 模型跑 prompt 測試（使用第 6 步存好的 key；因為 Groq 免費方案有頻率限制，每次呼叫之間會等幾秒）：
 
@@ -217,6 +233,25 @@ $env:PYTHONIOENCODING = "utf-8"
 ```
 
 `S N` 只跑任務建議相關的測試（S1–S7、N1–N8）；不加參數會跑全部，包括 GPU 和工時估計。每個測試會印出預期結果、實際回答和判定。測試案例和紀錄在 [docs/PROMPT_TESTS.md](docs/PROMPT_TESTS.md)。
+
+### 環境變數一覽
+
+**啟動伺服器前在 PowerShell 設定**（只影響當下的視窗）：
+
+| 變數 | 必填 | 用途 | 沒設定時 |
+|---|---|---|---|
+| `BOARD_DB_PATH` | 建議 | 看板使用的 SQLite 檔案，例如 `backend\data\board_demo.db` | `backend\data\board.db`（空看板） |
+| `PORT` | 否 | `python backend\app.py` 使用的 port | `5000` |
+| `BOARD_ESTIMATE_BACKLOG` | 否 | 設為 `0` 時，啟動時不讓 AI 補估缺少的工時 | 會補估 |
+
+**AI 設定，存在 `backend\.env`**：由網頁的 **AI settings** 寫入（第 6 步），伺服器只從這個檔案讀取。在 PowerShell 用 `$env:` 設定這些變數**沒有作用**。
+
+| 變數 | 用途 |
+|---|---|
+| `AI_PROVIDER` | 使用的供應商：`groq`（建議）、`openrouter` 或 `gemini`。沒設定時是 `openrouter` |
+| `GROQ_API_KEY` / `GROQ_MODEL` | Groq 的 key 和模型（預設 `openai/gpt-oss-20b`） |
+| `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | OpenRouter 的 key 和模型（預設 `openrouter/free`，只能選免費模型） |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Google Gemini 的 key 和模型（預設 `gemini-flash-latest`） |
 
 ### 疑難排解
 
@@ -234,6 +269,21 @@ $env:PYTHONIOENCODING = "utf-8"
 - **看板資料怪怪的或是舊資料**：依第 9 步重設 Demo。
 - **啟動時想關掉 AI 自動補估工時**：啟動前先在同一個視窗執行 `$env:BOARD_ESTIMATE_BACKLOG = "0"`。
 
+## 專案結構
+
+| 路徑 | 內容 |
+|---|---|
+| `backend/app.py` | Flask 伺服器、所有 `/api/...` 路由，也提供建置好的前端網頁 |
+| `backend/schedule.py` | 排程驗證：前置任務的日期、同一人日期重疊的警告 |
+| `backend/ai_suggest.py` | 送給模型的 prompt（`SYSTEM_PROMPT`）、供應商設定和固定回覆 |
+| `backend/gpu.py` | GPU 管理、預約和本機 GPU 偵測 |
+| `backend/seed_demo.py`、`backend/create_empty_demo.py` | 建立 Demo 看板和空白看板 |
+| `backend/test_*.py` | 後端測試（pytest） |
+| `backend/run_prompt_cases.py` | 用真實模型跑 prompt 測試 |
+| `backend/data/` | 執行時產生的 SQLite 資料庫（Git 忽略） |
+| `frontend/src/` | React 前端（`App.jsx` 是主畫面） |
+| `docs/` | 決策紀錄、開發規範、評估計畫和 prompt 測試紀錄 |
+
 ## 專案文件
 
 - [Contributors](CONTRIBUTORS.md)
@@ -242,5 +292,7 @@ $env:PYTHONIOENCODING = "utf-8"
 - [Decisions Log](docs/DECISIONS.md)
 - [Evaluation Plan](docs/EVALUATION_PLAN.md)
 - [Prompt Tests](docs/PROMPT_TESTS.md)
+- [Walking Skeleton](docs/walking_skeleton.md)
+- [Merge Day](docs/merge_day.md)
 - [Project Checkpoint 1](docs/Group22_CP1.pdf)
 - [Project Checkpoint 2](docs/Group22_CP2.pdf)
