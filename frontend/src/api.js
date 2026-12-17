@@ -17,6 +17,8 @@ async function request(url, options) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // Not logged in, or the login expired: the server's own page asks for the password.
+    if (data.code === "login_required") window.location.assign("/login");
     throw new ApiError(data.error || `HTTP ${res.status}`, {
       status: res.status,
       code: data.code,
@@ -31,6 +33,11 @@ const json = (method, body) => ({
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
+
+/** { loginEnabled }: whether this board uses a password. */
+export function fetchSession() {
+  return request("/api/session");
+}
 
 export function fetchBoard() {
   return request("/api/board");
