@@ -197,14 +197,58 @@ AI 會使用主機在 AI settings 存好的 key。要新增或更換 key，請�
 - 第一次這樣啟動時，Windows 防火牆可能詢問是否允許 Python，請只允許**私人網路**。如果主機的網路類型是「公用」，防火牆會擋下連線；只有在信任這個網路時，才到「設定 → 網路和網際網路 → 目前的連線 → 網路設定檔類型」改成「私人」。
 - 有些公共或訪客 Wi-Fi 不允許裝置互連，可以改用手機熱點。
 
-**安全提醒**：看板沒有登入功能。同一個網路上的任何人都能查看和修改看板，也能用主機的 key 呼叫 AI。只在信任的網路使用（不要在咖啡廳等公共 Wi-Fi），用完請按 Ctrl+C 停止伺服器。
+**安全提醒**：本機執行的看板沒有登入功能。同一個網路上的任何人都能查看和修改看板，也能用主機的 key 呼叫 AI。只在信任的網路使用（不要在咖啡廳等公共 Wi-Fi），用完請按 Ctrl+C 停止伺服器。需要密碼保護或跨網路使用時，改用第 9 步的雲端部署。
 
-### 9. 重設 Demo 與更新程式
+### 9. 雲端託管與一鍵部署（Turso + Render，免信用卡）
+
+把看板放到網路上，取得固定的 `https://...onrender.com` 網址，組員在任何網路都能用，主機不用一直開著。資料庫放在 Turso（雲端 SQLite），網站跑在 Render 的免費 Docker 方案。只需要第 1–2 步裝好的 Python，不用額外安裝 CLI。
+
+**9.1 申請兩個 token**（都不需要信用卡）
+
+1. **Turso Platform API token**：登入 [app.turso.tech](https://app.turso.tech)，左側 **Settings** → **API Tokens** → **Create Token**。`Name` 隨意填（例如 `deploy-script`），**Group** 保持 `All groups (organization-scoped)`，建立後複製。
+2. **Render API key**：登入 [Render 的 API Keys 頁面](https://dashboard.render.com/u/settings#api-keys) → **Create API key**。填一個名稱 → **Continue** → 選你的 Workspace。權限可以直接選 **All**；要用最小權限的話，其他項目全部關閉，只開：
+   - **Services**：`Web and private services, ...` 選 `Read & write`；`Environment variables and secret files` 選 `Write`
+   - **Deploys**：維持預設（加上 `--no-wait` 時可不開）
+   - **Workspaces**：維持預設（加上 `--render-owner` 時可不開）
+
+   按 **Generate API key** 後立刻複製，它只會顯示一次。
+
+這兩個 token 只在部署時使用，線上網站不會用到。部署完成後可以到兩邊的後台把它們刪除。
+
+**9.2 執行部署腳本**
+
+```powershell
+.\backend\.venv\Scripts\python.exe scripts\deploy_cloud.py --seed-demo
+```
+
+腳本會依序詢問：
+
+| 詢問 | 填什麼 |
+|---|---|
+| Turso Platform API token | 9.1 第 1 項 |
+| Render API key | 9.1 第 2 項 |
+| Board / service name | 看板名稱，3–48 個字元，只能用小寫英文、數字和 `-`，開頭和結尾要是英文或數字，不能和已有的服務重名（例如 `lab-board-1`） |
+| Shared team passcode | 組員開網站時要輸入的共用密碼（存成 `BOARD_PASSCODE`） |
+
+接著腳本會自動建立 Turso 資料庫、建立 Render 網站並等待建置完成（約 2–4 分鐘），最後印出 `Permanent sharable URL`。
+
+- `--seed-demo` 會先放入和第 4 步相同的 Demo 看板；不加則從空白看板開始。
+- 預設部署這個 repo **目前所在的分支**，要指定分支時加上 `--branch main`。Render 之後會在這個分支有新的 commit 時自動重新部署。
+- 其他選項可用 `--help` 查看。
+
+**9.3 使用雲端看板**
+
+- 開啟網址，輸入一次共用密碼，之後 30 天內同一個瀏覽器不用再輸入。
+- 雲端看板的 AI key 一樣在 **AI settings** 貼上，但存在 Turso 資料庫，不存在 `backend\.env`。任何已輸入密碼的組員都能設定：可以存成全隊共用的看板預設值，或只存成自己瀏覽器的個人設定（按 **Use board default** 可改回共用設定）。
+- Render 免費方案閒置 15 分鐘後會休眠。下次開啟時網頁會顯示 `Waking up the server…`，約 30–50 秒後自動載入。
+- 雲端主機沒有 GPU，所以 **Manage GPUs** 裡不會出現偵測本機 GPU 的按鈕，GPU 需要手動新增。
+
+### 10. 重設 Demo 與更新程式
 
 - **重設 Demo**：再執行一次第 4 步的 `seed_demo.py`，然後在網頁按 F5。這會清除所有分工、進度、GPU 預約和用 AI 加入的任務（伺服器執行中也可以重設）。`create_empty_demo.py` 則要先停止伺服器；如果空白看板已經存在，它會要求輸入 `REPLACE` 確認，並先備份舊檔。
 - **拉取新版程式後**（`git pull`）：重新執行第 2 步的 `pip install` 和第 3 步的 `npm install`、`npm run build`，再重新啟動伺服器。不重新 build 前端的話，看到的會是舊畫面。
 
-### 10. 執行測試
+### 11. 執行測試
 
 後端自動測試（不需要 API key 或網路，AI 會換成假的模型）：
 
@@ -253,6 +297,18 @@ $env:PYTHONIOENCODING = "utf-8"
 | `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | OpenRouter 的 key 和模型（預設 `openrouter/free`，只能選免費模型） |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | Google Gemini 的 key 和模型（預設 `gemini-flash-latest`） |
 
+雲端看板的 AI 設定同樣由 AI settings 寫入，但存在 Turso 資料庫（第 9.3 步）。
+
+**雲端部署**：`deploy_cloud.py` 會自動在 Render 設定前三個變數，不需要手動設定。
+
+| 變數 | 必填 | 用途 |
+|---|---|---|
+| `TURSO_DATABASE_URL` | 雲端必填 | Turso 資料庫網址。有設定時改用 Turso，不使用 `BOARD_DB_PATH` |
+| `TURSO_AUTH_TOKEN` | 雲端必填 | 連線 Turso 資料庫的 token |
+| `BOARD_PASSCODE` | 雲端必填 | 共用密碼。沒設定時不需要密碼（本機就是這樣） |
+| `SESSION_SECRET` | 否 | 簽署登入 cookie 的金鑰。沒設定時使用 `BOARD_PASSCODE` |
+| `TURSO_API_TOKEN`、`RENDER_API_KEY` | 否 | 只給 `deploy_cloud.py` 用：先設定好就不會再詢問 9.1 的兩個 token |
+
 ### 疑難排解
 
 - **`npm install` 出現 `The "file" argument must be of type string. Received undefined`**：PowerShell 裡少了 `ComSpec` 環境變數（常見於 Anaconda 的 `(base)` 視窗）。先執行 `$env:ComSpec = "$env:SystemRoot\System32\cmd.exe"`，刪掉 `frontend\node_modules` 後再重新 `npm install`。
@@ -266,8 +322,9 @@ $env:PYTHONIOENCODING = "utf-8"
 - **`Unexpected answer from the model`**：模型偶爾會回傳格式錯誤的 JSON，再送一次即可。
 - **網頁顯示 `Frontend not built`**：執行第 3 步後重新啟動伺服器。
 - **5001 port 已被占用**：停掉另一個伺服器，或改用其他 port，例如 `$env:PORT = "5002"`，再開啟對應的網址。
-- **看板資料怪怪的或是舊資料**：依第 9 步重設 Demo。
+- **看板資料怪怪的或是舊資料**：依第 10 步重設 Demo。
 - **啟動時想關掉 AI 自動補估工時**：啟動前先在同一個視窗執行 `$env:BOARD_ESTIMATE_BACKLOG = "0"`。
+- **建立 Render API key 時出現 `Unable to create your API key. Please try again.`**：通常是暫時的網路問題、頁面停留太久，或 key 名稱和已有的重複。再按一次 **Generate API key**；還是不行就重新整理頁面，換一個新的名稱再建立。
 
 ## 專案結構
 
@@ -277,6 +334,11 @@ $env:PYTHONIOENCODING = "utf-8"
 | `backend/schedule.py` | 排程驗證：前置任務的日期、同一人日期重疊的警告 |
 | `backend/ai_suggest.py` | 送給模型的 prompt（`SYSTEM_PROMPT`）、供應商設定和固定回覆 |
 | `backend/gpu.py` | GPU 管理、預約和本機 GPU 偵測 |
+| `backend/db.py` | 資料庫連線：本機 SQLite 或雲端 Turso |
+| `backend/auth.py` | 雲端看板的共用密碼登入 |
+| `backend/ai_store.py` | 雲端看板把 AI 設定存在 Turso |
+| `backend/wsgi.py`、`Dockerfile`、`render.yaml` | 雲端（Render）的啟動設定 |
+| `scripts/deploy_cloud.py` | 一鍵建立 Turso 資料庫和 Render 網站 |
 | `backend/seed_demo.py`、`backend/create_empty_demo.py` | 建立 Demo 看板和空白看板 |
 | `backend/test_*.py` | 後端測試（pytest） |
 | `backend/run_prompt_cases.py` | 用真實模型跑 prompt 測試 |
