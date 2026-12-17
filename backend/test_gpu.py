@@ -309,3 +309,56 @@ def test_demo_board_has_two_gpus_and_reset_clears_bookings(tmp_path):
     seed_demo.build(db)
     data = schedule(create_app(db).test_client())
     assert len(data["gpus"]) == 2 and data["bookings"] == []
+
+
+# ---------- no booking in the past ----------
+
+@pytest.fixture
+def at(monkeypatch):
+    """Set the booking rules' "now"."""
+    from datetime import datetime
+
+    import gpu
+
+    def set_now(text):
+        monkeypatch.setattr(gpu, "current_time", lambda: datetime.fromisoformat(text))
+    return set_now
+
+
+def test_a_new_booking_cannot_start_in_the_past(client, at):
+    g = add_gpu(client, "A100")
+    at("2026-12-17T14:10")
+    resp = book(client, g, "2026-12-17T14:00", "2026-12-17T16:00", label="Lab demo")
+    assert resp.status_code == 400 and resp.get_json()["code"] == "past"
+    assert "2026-12-17 14:10" in resp.get_json()["error"]
+    assert book(client, g, "2026-12-16T09:00", "2026-12-16T10:00", label="Lab demo").status_code == 400
+    assert schedule(client)["bookings"] == []
+    # From now on is fine, including the current minute.
+    booking_id(book(client, g, "2026-12-17T14:10", "2026-12-17T16:00", label="Lab demo"))
+
+
+def test_a_planned_booking_cannot_move_into_the_past(client, at):
+    g, g2 = add_gpu(client, "A100"), add_gpu(client, "H100")
+    at("2026-12-17T08:00")
+    bid = booking_id(book(client, g, "2026-12-17T10:00", "2026-12-17T12:00", label="Lab demo"))
+    at("2026-12-17T09:00")
+    resp = client.patch(f"/api/gpu-bookings/{bid}", json={"startAt": "2026-12-17T08:30"})
+    assert resp.status_code == 400 and resp.get_json()["code"] == "past"
+    assert client.patch(f"/api/gpu-bookings/{bid}", json={"startAt": "2026-12-17T09:30"}).status_code == 200
+    # Its start passed without the job starting: it can't be moved as is, only re-planned.
+    at("2026-12-17T10:00")
+    assert client.patch(f"/api/gpu-bookings/{bid}", json={"gpuId": g2}).status_code == 400
+    assert client.patch(f"/api/gpu-bookings/{bid}", json={"endAt": "2026-12-17T13:00"}).status_code == 200
+
+
+def test_a_running_job_cannot_end_in_the_past(client, at):
+    g = add_gpu(client, "A100")
+    at("2026-12-17T08:00")
+    bid = booking_id(book(client, g, "2026-12-17T09:00", "2026-12-17T12:00", label="Lab demo"))
+    at("2026-12-17T09:00")
+    assert client.patch(f"/api/gpu-bookings/{bid}", json={"status": "running"}).status_code == 200
+    at("2026-12-17T11:00")
+    resp = client.patch(f"/api/gpu-bookings/{bid}", json={"endAt": "2026-12-17T10:30"})
+    assert resp.status_code == 400 and "mark a running job finished" in resp.get_json()["error"]
+    assert client.patch(f"/api/gpu-bookings/{bid}", json={"endAt": "2026-12-17T14:00"}).status_code == 200
+    assert client.patch(f"/api/gpu-bookings/{bid}", json={"status": "done"}).status_code == 200

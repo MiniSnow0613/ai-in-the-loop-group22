@@ -4,7 +4,7 @@
  * Columns are the dependency levels the backend already computes (`row`,
  * backend/app.py compute_rows): level 1 has no prerequisites, every other task
  * sits one level after its latest prerequisite. The graph is the only place
- * that uses `row`; Timeline cards are placed by planned dates.
+ * that uses `row`; Timeline cards are placed by planned times.
  *
  * Two rules keep a line from looking like it belongs to an unrelated task:
  * - Tasks that are linked (directly or not) form a group, and each group gets

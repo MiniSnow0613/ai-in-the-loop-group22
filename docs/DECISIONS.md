@@ -77,3 +77,21 @@
 **What:** The server reads the AI provider, model and keys only from `backend/.env`, which the AI settings dialog writes. Environment variables such as `GROQ_API_KEY` and `AI_PROVIDER` are no longer read, and `create_app()` loads `.env`, so `flask run` (LAN mode) uses the saved settings too.
 **Why:** With two sources, a variable left in the PowerShell window overwrote the provider and key saved in AI settings on every restart, and `flask run` did not read `.env` at all. One source means what the user saved is what the server uses.
 **Alternatives considered:** Keep both and let `.env` win. Rejected: users still could not tell which value was in use, and the README had to explain two setups.
+
+## 2026-12-18 — GPU resources order the Timeline
+**What:** The schedule check also counts GPU time. Within any time range, the GPU hours still needed by open GPU tasks planned in it must fit in the free time of the active GPUs they can use (bookings of other work taken out). Tasks can say how many GPUs a run uses at once and how much memory each GPU needs. Too little GPU time blocks a change of the times; a change of GPU needs is saved and the conflict is shown.
+**Why:** Two tasks without a dependency could still not run together when there were not enough GPUs, and the board showed them side by side without a warning.
+
+## 2026-12-18 — Hour-based Timeline (replaces the 2026-11-23 date-based one)
+**What:** Planned start and end are times on the half hour (`YYYY-MM-DDTHH:MM`, end exclusive, like GPU bookings). Each Timeline day is split into hours; drops and edge drags snap to the hour. A task may start right when its prerequisite ends. Stored dates are converted once (start 00:00, end 00:00 after the last day).
+**Why:** GPU bookings are planned in hours, so a day-based plan could not be kept in step with them, and two short jobs on one day could not be ordered. This is the first step towards keeping a task's planned time and its GPU bookings in sync.
+
+## 2026-12-18 — A task's planned time and its GPU bookings stay in step
+**What:** A scheduled task always covers its planned and running GPU bookings. Booking or moving GPU time for a task stretches the task's planned time to cover it (a Task Pool task with an owner gets the booking's time). Moving a task on the Timeline with the same length moves its planned bookings by the same amount. When the other side can't follow (a schedule conflict, an overlapping booking, the past, a running job left outside), the whole change is refused with the reason and nothing is saved.
+**Why:** The GPU schedule and the Timeline showed different times for the same task, so the team could not trust either. Keeping them in one transaction means a change is either reflected on both or on neither.
+**Alternative rejected:** Moving other tasks or bookings out of the way. The board never reschedules other work on its own; it reports the conflict and the user decides.
+
+## 2026-12-18 — Tasks move with their bookings, and the Timeline shows free GPU time
+**What:** Moving or resizing a booking now moves the task's start and end by the same amount, instead of only stretching the task. If the schedule rules don't allow that, the task is stretched, or stays when it still covers the booking. A GPU task dropped from the Task Pool gets the length of its GPU run instead of a day, and a suggested booking starts at the task's planned time when a GPU is free then. The Timeline colours free GPU time on the day axis, and across the columns while a GPU task is dragged or resized.
+**Why:** Stretching left the old time behind, so after a few moves a 4-hour run sat inside a task of several days. Users also could not see when a GPU was free until a drop was refused.
+**Alternative rejected:** Creating a booking automatically when a task is dropped. Planned times still never create bookings; the user books on the GPU schedule.

@@ -14,6 +14,18 @@ def no_real_env_file(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def fixed_booking_clock(monkeypatch):
+    """Booking rules refuse times before now. Tests book fixed dates in Nov-Dec
+    2026, so the rules see a fixed "now" before them; tests about the past
+    patch gpu.current_time themselves."""
+    from datetime import datetime
+
+    import gpu
+
+    monkeypatch.setattr(gpu, "current_time", lambda: datetime(2026, 11, 1, 8, 0))
+
+
+@pytest.fixture(autouse=True)
 def no_ai_keys(monkeypatch):
     """The app reads AI settings only from the env file (a temp file in tests, see
     no_real_env_file), never from os.environ. Drop the provider keys anyway, so a

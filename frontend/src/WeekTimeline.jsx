@@ -1,32 +1,45 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addDays,
+  addMinutes,
+  clockOf,
   dayName,
+  dayStart,
   formatPlanned,
+  formatTime,
   monthDay,
   parseDateStr,
   startOfWeek,
+  toTimeStr,
 } from "./dates.js";
 import { cardIssueLevel, ISSUE_LABEL, issueKind, shownIssues } from "./scheduleIssues.js";
-import { layoutMember } from "./timelineLayout.js";
+import { DAYS, dropLengthMinutes, layoutMember, ROWS_PER_DAY, rowOf, WEEK_ROWS } from "./timelineLayout.js";
+import { dropVerdict, gpuBands } from "./gpuAvailability.js";
 import DependencyGraph from "./DependencyGraph.jsx";
 import { DIFFICULTY_LABEL, formatWorkHours, isAiHours, isAiStars, isAiWork, memberWeekWork, starText, workText } from "./workload.js";
 import "./WeekTimeline.css";
 
 /*
- * Date-based Timeline: members as columns, the 7 days of one week as rows.
- * A task appears when it has an assignee and planned dates (plannedStart /
- * plannedEnd, "YYYY-MM-DD", inclusive) that touch the visible week. Tasks
- * without dates belong in the Task Pool, which is not part of this component.
+ * Hour-based Timeline: members as columns, the 7 days of one week as rows,
+ * each day split into half hours. A task appears when it has an assignee and
+ * planned times (plannedStart / plannedEnd, "YYYY-MM-DDTHH:MM", end exclusive)
+ * that touch the visible week. Tasks without times belong in the Task Pool,
+ * which is not part of this component.
  *
  * Interactions (the component only reports intent; the caller saves and the
  * backend validates, see backend/schedule.py):
- * - drag a card body or a Task Pool card onto a cell -> onDropTask(taskId, memberId, date)
- * - drag a card's top / bottom edge -> live preview snapped to whole days, then
+ * - drag a card body or a Task Pool card onto a column -> onDropTask(taskId,
+ *   memberId, start), start snapped to the hour. A Timeline card keeps the
+ *   point where it was grabbed under the pointer; a preview shows where it lands.
+ * - drag a card's top / bottom edge -> live preview snapped to the hour, then
  *   onResizeTask(taskId, start, end) once on release (Escape cancels)
  */
 
-const DAYS = 7;
+const SNAP_MINUTES = 60; // drops and edge drags land on whole hours
+const MIN_LENGTH_MINUTES = 60; // shortest task an edge drag makes
+const GUIDE_HOURS = [6, 12, 18]; // hour labels on the day axis
+const FULL_CARD_ROWS = 30; // 15 h: room for the time, workload, state and issue lines
+const TWO_LINE_TITLE_ROWS = 16; // shorter cards clamp the title to one line
 const COLUMN_MIN_PX = 160; // one lane
 const LANE_MIN_PX = 88; // per lane of the widest overlap group; the Timeline scrolls sideways instead
 export const DRAG_TYPE = "text/plain"; // same as the Task Pool cards
@@ -57,7 +70,7 @@ function tooltipText(task, range, issues, gpu) {
   if (task.difficulty) lines.push(`Difficulty ${task.difficulty}/5: ${DIFFICULTY_LABEL[task.difficulty]}`);
   if (gpu) lines.push(gpu.text);
   for (const i of shownIssues(issues)) lines.push(`${ISSUE_LABEL[issueKind(i)]}: ${i.message}`);
-  lines.push("Drag to move · drag the top or bottom edge to change the dates");
+  lines.push("Drag to move · drag the top or bottom edge to change the start or end time");
   return lines.join("\n");
 }
 
@@ -66,8 +79,10 @@ function ScheduledCard({ item, issues, gpu, selected, highlighted, resizing, can
   const kind = cardKind(task);
   const level = cardIssueLevel(issues);
   const range = formatPlanned(task.plannedStart, task.plannedEnd);
-  // One visible day has room for a title and one status line only.
-  const compact = item.rowEnd - item.rowStart < 2;
+  // A short card has room for a title and one status line only.
+  const rows = item.rowEnd - item.rowStart;
+  const compact = rows < FULL_CARD_ROWS;
+  const tiny = rows < TWO_LINE_TITLE_ROWS;
   const issueCount = shownIssues(issues).length;
 
   return (
@@ -77,6 +92,7 @@ function ScheduledCard({ item, issues, gpu, selected, highlighted, resizing, can
         "wt-card",
         kind,
         compact ? "compact" : "full",
+        tiny ? "tiny" : "",
         level ? `has-${level}` : "",
         selected ? "selected" : "",
         highlighted ? "highlight" : "",
@@ -108,16 +124,18 @@ function ScheduledCard({ item, issues, gpu, selected, highlighted, resizing, can
         <span
           className="wt-handle start"
           aria-hidden="true"
-          title="Drag to change the planned start date"
+          title="Drag to change the planned start time"
           onPointerDown={(e) => onResizeStart(e, task, "start")}
         />
       )}
-      {!compact && item.continuesBefore && <span className="wt-continues">↑ from {monthDay(task.plannedStart)}</span>}
+      {!compact && item.continuesBefore && <span className="wt-continues">↑ from {formatTime(task.plannedStart)}</span>}
       <span className="wt-card-title">{task.title}</span>
 
       {resizing ? (
         <span className="wt-resize-label">{range}</span>
       ) : compact ? (
+        <>
+        {!tiny && <span className="wt-card-meta">{range}</span>}
         <span className={`wt-compact-line status ${kind}`}>
           <i className="dot" aria-hidden="true" />
           {item.continuesBefore && <span aria-hidden="true">↑</span>}
@@ -135,6 +153,7 @@ function ScheduledCard({ item, issues, gpu, selected, highlighted, resizing, can
           {gpu && <span className={`wt-gpu-chip ${gpu.kind}`}>GPU</span>}
           {item.continuesAfter && <span aria-hidden="true">↓</span>}
         </span>
+        </>
       ) : (
         <>
           <span className="wt-card-meta">{range}</span>
@@ -162,14 +181,14 @@ function ScheduledCard({ item, issues, gpu, selected, highlighted, resizing, can
             </span>
           )}
           {gpu && <span className={`wt-gpu-line gpu-band ${gpu.kind}`}>{gpu.text}</span>}
-          {item.continuesAfter && <span className="wt-continues">↓ until {monthDay(task.plannedEnd)}</span>}
+          {item.continuesAfter && <span className="wt-continues">↓ until {formatTime(task.plannedEnd)}</span>}
         </>
       )}
       {canResize.end && (
         <span
           className="wt-handle end"
           aria-hidden="true"
-          title="Drag to change the planned end date"
+          title="Drag to change the planned end time"
           onPointerDown={(e) => onResizeStart(e, task, "end")}
         />
       )}
@@ -246,8 +265,9 @@ function MemberHeader({ member, onRename }) {
  *   weekStart       "YYYY-MM-DD" (any day; shown from that week's Monday)
  *   today           "YYYY-MM-DD", highlighted when visible
  *   onWeekChange    (newWeekStart) => void
- *   onDropTask      (taskId, memberId, date) => void
+ *   onDropTask      (taskId, memberId, start "YYYY-MM-DDTHH:MM") => void
  *   onResizeTask    (taskId, plannedStart, plannedEnd) => void, once per resize
+ *   now             "YYYY-MM-DDTHH:MM", drawn as a line when visible (default: the current time)
  *   onSelectTask    (taskId, cardRect) => void
  *   onRenameMember  (memberId, name) => Promise<void>
  *   onManageMembers () => void
@@ -257,6 +277,8 @@ function MemberHeader({ member, onRename }) {
  *   selectedId      task id to outline
  *   highlightId     task id to flash (e.g. "show this card")
  *   gpuInfo         (task) => { kind, text } | null, the task's GPU strip
+ *   gpuSchedule     { gpus, bookings } | null: colours when GPUs are free (day axis; the
+ *                   columns too while a GPU task is moved or resized)
  */
 export default function WeekTimeline({
   members,
@@ -274,24 +296,53 @@ export default function WeekTimeline({
   selectedId = null,
   highlightId = null,
   gpuInfo,
+  gpuSchedule = null,
+  now: nowProp,
 }) {
   const start = startOfWeek(weekStart);
   const weekEnd = addDays(start, DAYS - 1);
+  const weekFrom = dayStart(start);
+  const weekTo = dayStart(addDays(start, DAYS));
   const dates = useMemo(() => Array.from({ length: DAYS }, (_, i) => addDays(start, i)), [start]);
-  const [over, setOver] = useState(null); // "memberId|date" under the pointer
+  // Where a dragged card would land: { memberId, start, minutes }.
+  const [over, setOver] = useState(null);
   const [dragging, setDragging] = useState(false);
+  const [dragTaskId, setDragTaskId] = useState(null);
   // Edge resize in progress: { taskId, edge, origStart, origEnd, start, end }.
   const [resize, setResize] = useState(null);
   const [graphOpen, setGraphOpen] = useState(false);
   const guards = { resizePressed: useRef(false), suppressClick: useRef(false) };
   const cleanupRef = useRef(null);
+  // The card being dragged: { taskId, grabMinutes } (minutes from its start to the pointer).
+  const dragRef = useRef(null);
+  const [clock, setClock] = useState(() => toTimeStr(new Date()));
+  useEffect(() => {
+    if (nowProp) return undefined;
+    const timer = setInterval(() => setClock(toTimeStr(new Date())), 60_000);
+    return () => clearInterval(timer);
+  }, [nowProp]);
+  const now = nowProp || clock;
 
   // Any drag on the page (also from the Task Pool) lets drops reach the cells.
   useEffect(() => {
-    const on = () => setDragging(true);
+    const on = (e) => {
+      setDragging(true);
+      const card = e.target?.closest?.("[data-task-id]");
+      const column = card?.closest(".wt-column");
+      let grabMinutes = 0;
+      if (card && column && card.classList.contains("wt-card")) {
+        // Keep the grabbed point of a Timeline card under the pointer.
+        const perMinute = column.getBoundingClientRect().height / (DAYS * 24 * 60);
+        grabMinutes = Math.max(0, (e.clientY - card.getBoundingClientRect().top) / perMinute);
+      }
+      dragRef.current = card ? { taskId: card.dataset.taskId, grabMinutes } : null;
+      setDragTaskId(card?.dataset.taskId ?? null);
+    };
     const off = () => {
       setDragging(false);
+      setDragTaskId(null);
       setOver(null);
+      dragRef.current = null;
     };
     window.addEventListener("dragstart", on);
     window.addEventListener("dragend", off);
@@ -317,6 +368,14 @@ export default function WeekTimeline({
     [members, shown, start]
   );
 
+  /** Time at a pointer height in a member column, snapped to the hour ("round" or "floor"). */
+  const timeAt = (column, clientY, mode, minus = 0) => {
+    const rect = column.getBoundingClientRect();
+    const minutes = ((clientY - rect.top) / rect.height) * DAYS * 24 * 60 - minus;
+    const snapped = Math[mode](minutes / SNAP_MINUTES) * SNAP_MINUTES;
+    return addMinutes(weekFrom, snapped);
+  };
+
   /** Start dragging the top ("start") or bottom ("end") edge of a card. */
   const startResize = (e, task, edge) => {
     if (e.button !== undefined && e.button !== 0) return;
@@ -329,17 +388,14 @@ export default function WeekTimeline({
     let current = { ...orig };
     setResize({ taskId: task.id, edge, ...orig });
 
-    const dateAt = (clientY) => {
-      const rect = column.getBoundingClientRect();
-      const index = Math.floor((clientY - rect.top) / (rect.height / DAYS)); // may leave the week
-      return addDays(start, index);
-    };
     const move = (ev) => {
-      const date = dateAt(ev.clientY);
+      const time = timeAt(column, ev.clientY, "round"); // may leave the week
+      const latestStart = addMinutes(orig.end, -MIN_LENGTH_MINUTES);
+      const earliestEnd = addMinutes(orig.start, MIN_LENGTH_MINUTES);
       current =
         edge === "start"
-          ? { start: date > orig.end ? orig.end : date, end: orig.end }
-          : { start: orig.start, end: date < orig.start ? orig.start : date };
+          ? { start: time > latestStart ? latestStart : time, end: orig.end }
+          : { start: orig.start, end: time < earliestEnd ? earliestEnd : time };
       setResize((r) => (r && (r.start !== current.start || r.end !== current.end) ? { ...r, ...current } : r));
     };
     const finish = (commit) => {
@@ -368,28 +424,66 @@ export default function WeekTimeline({
     cleanupRef.current = cleanup;
   };
 
-  const cellProps = (memberId, date) => {
-    const key = `${memberId}|${date}`;
-    return {
-      onDragOver: (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        if (over !== key) setOver(key);
-      },
-      onDragLeave: (e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setOver((k) => (k === key ? null : k));
-      },
-      onDrop: (e) => {
-        e.preventDefault();
-        setOver(null);
-        setDragging(false);
-        const taskId = e.dataTransfer.getData(DRAG_TYPE);
-        if (taskId) onDropTask?.(taskId, memberId, date);
-      },
-    };
+  const original = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+
+  /** Where the dragged card would start if dropped at this pointer height. */
+  const dropStart = (e) => {
+    const column = e.currentTarget.closest(".wt-column");
+    return column ? timeAt(column, e.clientY, "round", dragRef.current?.grabMinutes || 0) : null;
   };
 
-  const original = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const cellProps = (memberId) => ({
+    onDragOver: (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const at = dropStart(e);
+      const task = original.get(dragRef.current?.taskId);
+      const minutes = task ? dropLengthMinutes(task) : 24 * 60;
+      if (at && (over?.memberId !== memberId || over.start !== at || over.minutes !== minutes)) {
+        setOver({ memberId, start: at, minutes });
+      }
+    },
+    onDragLeave: (e) => {
+      const column = e.currentTarget.closest(".wt-column");
+      if (!column?.contains(e.relatedTarget)) setOver((o) => (o?.memberId === memberId ? null : o));
+    },
+    onDrop: (e) => {
+      e.preventDefault();
+      const at = dropStart(e);
+      setOver(null);
+      setDragging(false);
+      setDragTaskId(null);
+      dragRef.current = null;
+      const taskId = e.dataTransfer.getData(DRAG_TYPE);
+      if (taskId && at) onDropTask?.(taskId, memberId, at);
+    },
+  });
+
+  /** Grid rows (1-based, end exclusive) of a time range, clipped to the week; null when outside. */
+  const rowsOf = (from, to) => {
+    if (to <= weekFrom || from >= weekTo) return null;
+    const a = Math.max(0, Math.floor(rowOf(start, from)));
+    const b = Math.min(WEEK_ROWS, Math.max(a + 1, Math.ceil(rowOf(start, to))));
+    return [a + 1, b + 1];
+  };
+  const nowRows = now >= weekFrom && now < weekTo ? Math.floor(rowOf(start, now)) + 1 : null;
+  const preview = over && rowsOf(over.start, addMinutes(over.start, over.minutes));
+  // Free GPU time: for any GPU on the day axis, and for the GPUs the moved or
+  // resized task can use across the columns.
+  const axisBands = useMemo(
+    () => (gpuSchedule ? gpuBands(gpuSchedule, null, start, now) : []),
+    [gpuSchedule, start, now]
+  );
+  const activeTask = original.get(resize?.taskId ?? dragTaskId);
+  const gpuTask = activeTask?.needsGpu && activeTask.status !== "done" ? activeTask : null;
+  const columnBands = useMemo(
+    () => (gpuSchedule && gpuTask ? gpuBands(gpuSchedule, gpuTask, start, now) : []),
+    [gpuSchedule, gpuTask, start, now]
+  );
+  const verdict =
+    preview && gpuSchedule && gpuTask
+      ? dropVerdict(gpuSchedule, gpuTask, over.start, addMinutes(over.start, over.minutes), now)
+      : null;
   // Workload per member in the visible week (from the saved dates, not a resize preview).
   const workByMember = useMemo(
     () => Object.fromEntries(members.map((m) => [m.id, memberWeekWork(tasks, m.id, start, weekEnd)])),
@@ -405,8 +499,16 @@ export default function WeekTimeline({
       <div className="wt-head">
         <h2>Timeline</h2>
         <span className="hint">
-          Drop a card on a member/day to schedule; drag top/bottom edges to resize. Checked against prerequisites.
+          Drop a card on a member at a time to schedule (snaps to the hour); drag top/bottom edges to change its
+          start or end. Checked against prerequisites and GPU time.
         </span>
+        {gpuSchedule && (
+          <span className="wt-gpu-legend" title="From now on. The day axis shows whether any GPU is free; while you drag a GPU task, the columns show when the GPUs it can use are free.">
+            <i className="free" aria-hidden="true" /> GPU free
+            <i className="partial" aria-hidden="true" /> Some in use
+            <i className="busy" aria-hidden="true" /> {gpuTask ? "Not enough GPUs" : "GPU full"}
+          </span>
+        )}
         <div className="wt-nav">
           <button type="button" className="btn" onClick={() => onWeekChange?.(addDays(start, -DAYS))}>
             ‹ Previous week
@@ -454,7 +556,7 @@ export default function WeekTimeline({
                     "Estimated work hours of this member's tasks in this week, completed ones included " +
                     `(${formatWorkHours(w.done)} done, ${formatWorkHours(w.ready)} ready, ` +
                     `${formatWorkHours(w.waiting)} waiting for prerequisites). ` +
-                    "A task spanning several weeks counts its share of days." +
+                    "A task spanning several weeks counts the share of its time in this week." +
                     (w.missing ? ` ${w.missing} task(s) have no estimate yet.` : "")
                   }
                 >
@@ -484,8 +586,24 @@ export default function WeekTimeline({
             >
               <span className="wt-dayname">{dayName(d)}</span>
               <span>{monthDay(d)}</span>
+              {GUIDE_HOURS.map((h) => (
+                <span key={h} className="wt-hour" style={{ top: `${(h / 24) * 100}%` }} aria-hidden="true">
+                  {String(h).padStart(2, "0")}:00
+                </span>
+              ))}
             </div>
           ))}
+
+          <div className="wt-gpu-axis" style={{ gridRow: `2 / ${DAYS + 2}`, gridColumn: 1 }}>
+            {axisBands.map((b) => (
+              <span
+                key={b.from}
+                className={`wt-gpu-band ${b.state}`}
+                style={{ top: `${(b.row / WEEK_ROWS) * 100}%`, height: `${(b.rows / WEEK_ROWS) * 100}%` }}
+                title={`${b.free} of ${b.total} GPUs free · ${formatPlanned(b.from, b.to)}`}
+              />
+            ))}
+          </div>
 
           {members.map((m, ci) => {
             const { items, slots } = layouts[m.id];
@@ -498,14 +616,40 @@ export default function WeekTimeline({
                 {dates.map((d, ri) => (
                   <div
                     key={d}
-                    className={`wt-cell ${d === today ? "today" : ""} ${over === `${m.id}|${d}` ? "over" : ""}`}
-                    style={{ gridRow: ri + 1, gridColumn: "1 / -1" }}
+                    className={`wt-cell ${d === today ? "today" : ""} ${over?.memberId === m.id ? "over" : ""}`}
+                    style={{ gridRow: `${ri * ROWS_PER_DAY + 1} / span ${ROWS_PER_DAY}`, gridColumn: "1 / -1" }}
                     data-member={m.id}
                     data-date={d}
                     aria-label={`${m.name}, ${dayName(d)} ${monthDay(d)}`}
-                    {...cellProps(m.id, d)}
+                    {...cellProps(m.id)}
                   />
                 ))}
+                {columnBands.map((b) => (
+                  <div
+                    key={b.from}
+                    className={`wt-gpu-wash ${b.state}`}
+                    style={{ gridRow: `${b.row + 1} / span ${b.rows}`, gridColumn: "1 / -1" }}
+                    aria-hidden="true"
+                  />
+                ))}
+                {nowRows && (
+                  <div
+                    className="wt-now"
+                    style={{ gridRow: `${nowRows} / span 1`, gridColumn: "1 / -1" }}
+                    title={`Now: ${clockOf(now)}`}
+                    aria-hidden="true"
+                  />
+                )}
+                {preview && over.memberId === m.id && (
+                  <div
+                    className={`wt-drop-preview ${verdict ? (verdict.ok ? "gpu-ok" : "gpu-bad") : ""}`}
+                    style={{ gridRow: `${preview[0]} / ${preview[1]}`, gridColumn: "1 / -1" }}
+                    aria-hidden="true"
+                  >
+                    {formatPlanned(over.start, addMinutes(over.start, over.minutes))}
+                    {verdict && <span className="wt-drop-gpu">{verdict.text}</span>}
+                  </div>
+                )}
                 {items.map((item) => {
                   // An edge can be dragged only when the real edge is in this week.
                   const real = original.get(item.task.id) || item.task;
@@ -520,8 +664,8 @@ export default function WeekTimeline({
                       highlighted={highlightId === item.task.id}
                       resizing={isResizing}
                       canResize={{
-                        start: Boolean(onResizeTask) && (isResizing ? resize.edge === "start" : real.plannedStart >= start),
-                        end: Boolean(onResizeTask) && (isResizing ? resize.edge === "end" : real.plannedEnd <= weekEnd),
+                        start: Boolean(onResizeTask) && (isResizing ? resize.edge === "start" : real.plannedStart >= weekFrom),
+                        end: Boolean(onResizeTask) && (isResizing ? resize.edge === "end" : real.plannedEnd <= weekTo),
                       }}
                       onSelect={onSelectTask}
                       onResizeStart={startResize}

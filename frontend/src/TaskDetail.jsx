@@ -9,6 +9,8 @@ import {
   remainingHours,
 } from "./gpuState.js";
 import { bookingProgress } from "./gpuProgress.js";
+import { isGpuNeedIssue } from "./scheduleIssues.js";
+import "./WeekTimeline.css"; // the .schedule-issues styles
 import DetailSection from "./DetailSection.jsx";
 import PrereqPicker from "./PrereqPicker.jsx";
 import ScheduleSection from "./ScheduleSection.jsx";
@@ -73,6 +75,13 @@ function RelatedSection({ title, items, empty, tasksById, statusLabel, onLocate,
   );
 }
 
+/** "2 GPUs at once · 40 GB each" / "1 GPU · any memory". */
+export function gpuNeedText(task) {
+  const n = task.gpuCount || 1;
+  const gpus = n === 1 ? "1 GPU" : `${n} GPUs at once`;
+  return `${gpus} · ${task.gpuMemoryGb ? `${task.gpuMemoryGb} GB${n === 1 ? "" : " each"}` : "any memory"}`;
+}
+
 /** Estimated GPU hours (AI or a person) and actually booked GPU hours, kept apart. */
 function GpuFacts({ task }) {
   const est = task.gpuEstimate || {};
@@ -98,6 +107,8 @@ function GpuFacts({ task }) {
           {task.gpuHours == null ? "Unknown" : `${ai ? "~" : ""}${formatHours(task.gpuHours)}`}
           {ai ? <span className="ai-tag gpu-source">AI estimate</span> : task.gpuHours != null && <span className="muted gpu-source">set by a person</span>}
         </dd>
+        <dt>Each run</dt>
+        <dd data-testid="gpu-need">{gpuNeedText(task)}</dd>
         <dt>Booked</dt>
         <dd>
           {formatHours(progress.booked)}
@@ -116,6 +127,10 @@ function GpuFacts({ task }) {
 function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
   const [editing, setEditing] = useState(false);
   const [hours, setHours] = useState("");
+  const [count, setCount] = useState("");
+  const [memory, setMemory] = useState("");
+  // GPU needs no active GPU can meet (the server checks them in schedule.py).
+  const needIssues = (task.scheduleIssues || []).filter(isGpuNeedIssue);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const b = task.gpuBooking;
@@ -145,6 +160,8 @@ function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
 
   const startEdit = () => {
     setHours(task.gpuHours == null ? "" : String(task.gpuHours));
+    setCount(task.gpuCount == null ? "" : String(task.gpuCount));
+    setMemory(task.gpuMemoryGb == null ? "" : String(task.gpuMemoryGb));
     setEditing(true);
     setError("");
   };
@@ -156,7 +173,27 @@ function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
       setError("Enter GPU hours from 0.5 to 336, or leave it empty if you don't know yet.");
       return;
     }
-    if (await run(() => onSaveTask(task.id, { gpuHours: value }))) setEditing(false);
+    const gpuCount = count.trim() === "" ? null : Number(count);
+    if (gpuCount !== null && !(Number.isInteger(gpuCount) && gpuCount >= 1 && gpuCount <= 64)) {
+      setError("GPUs at once must be a whole number from 1 to 64, or empty for 1.");
+      return;
+    }
+    const gpuMemoryGb = memory.trim() === "" ? null : Number(memory);
+    if (gpuMemoryGb !== null && !(Number.isInteger(gpuMemoryGb) && gpuMemoryGb >= 1 && gpuMemoryGb <= 4096)) {
+      setError("Memory per GPU must be a whole number of GB, or empty for any GPU.");
+      return;
+    }
+    // Only changed fields: re-sending the same hours would confirm an AI estimate.
+    const changes = {};
+    if (value !== task.gpuHours) changes.gpuHours = value;
+    if (gpuCount !== (task.gpuCount ?? null)) changes.gpuCount = gpuCount;
+    if (gpuMemoryGb !== (task.gpuMemoryGb ?? null)) changes.gpuMemoryGb = gpuMemoryGb;
+    if (!task.needsGpu && !("gpuHours" in changes)) changes.gpuHours = value;
+    if (Object.keys(changes).length === 0) {
+      setEditing(false);
+      return;
+    }
+    if (await run(() => onSaveTask(task.id, changes))) setEditing(false);
   };
 
   const canConfirm = task.needsGpu && isAiEstimate(task) && task.gpuHours != null;
@@ -178,11 +215,20 @@ function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
       title="GPU"
       summary={gpuSummary}
       summaryTone={gpuSummaryTone}
-      forceOpen={editing}
+      forceOpen={editing || needIssues.length > 0}
       resetKey={task.id}
       sectionClass="gpu-section"
     >
       <GpuFacts task={task} />
+      {needIssues.length > 0 && (
+        <ul className="schedule-issues">
+          {needIssues.map((i) => (
+            <li key={i.code} className="warning">
+              <strong>Warning:</strong> {i.message}
+            </li>
+          ))}
+        </ul>
+      )}
       {b && (
         <p className={`gpu-band ${bookingKind(b)} inline`}>
           {b.gpuName} · {formatRange(b.startAt, b.endAt)} · {KIND_LABEL[bookingKind(b)]}
@@ -203,6 +249,31 @@ function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
             placeholder="Unknown"
             onChange={(e) => setHours(e.target.value)}
           />
+          <label htmlFor="gpu-count-input">GPUs at once</label>
+          <input
+            id="gpu-count-input"
+            type="number"
+            min={1}
+            max={64}
+            step={1}
+            value={count}
+            placeholder="1"
+            onChange={(e) => setCount(e.target.value)}
+          />
+          <label htmlFor="gpu-memory-input">Memory per GPU (GB)</label>
+          <input
+            id="gpu-memory-input"
+            type="number"
+            min={1}
+            max={4096}
+            step={1}
+            value={memory}
+            placeholder="Any"
+            onChange={(e) => setMemory(e.target.value)}
+          />
+          <p className="muted gpu-form-hint">
+            Hours are the total over all GPUs. The board checks that tasks planned in the same days fit on the team's GPUs.
+          </p>
           <button type="submit" className="btn primary" disabled={busy}>
             Save
           </button>
@@ -249,7 +320,7 @@ function GpuSection({ task, onOpenGpu, onSaveTask, onEstimateGpu }) {
           <div className="gpu-more detail-actions" aria-label="More GPU actions">
             {task.needsGpu && (
               <button type="button" className="btn ghost" onClick={startEdit}>
-                Edit hours
+                Edit GPU needs
               </button>
             )}
             {task.needsGpu && !activeBooking && (

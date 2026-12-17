@@ -26,17 +26,20 @@ import {
   bookingKind,
   bookingMinutesFor,
   bookingTitle,
+  earliestEnd,
   earliestSlot,
+  earliestStart,
   findConflicts,
   formatHours,
   formatRange,
   isAiEstimate,
   KIND_LABEL,
-  nextHalfHour,
   parseTime,
+  pastProblem,
   remainingHours,
   sameDay,
   startOfDay,
+  suggestSlot,
   toTimeString,
 } from "./gpuState.js";
 
@@ -163,6 +166,7 @@ function GpuRow({ gpu, day, blocks, now, busy, live, onPickTime, onRenameGpu, re
   const [host, short] = gpu.name.includes(" / ")
     ? [gpu.name.slice(0, gpu.name.lastIndexOf(" / ")), gpu.name.split(" / ").pop()]
     : [null, gpu.name];
+  const pastMin = Math.min(DAY_MIN, Math.max(0, minutesFrom(day, toTimeString(now))));
 
   useEffect(() => {
     if (editing) inputRef.current?.select();
@@ -241,6 +245,10 @@ function GpuRow({ gpu, day, blocks, now, busy, live, onPickTime, onRenameGpu, re
           onPickTime(gpu.id, addMinutes(day, hour * 60));
         }}
       >
+        {pastMin > 0 && (
+          // Time that has passed: shaded, and clicks on it book nothing.
+          <span className="gpu-past" style={{ width: pct(pastMin) }} title="This time has passed. Bookings start from now on." />
+        )}
         {blocks.map(renderBlock)}
         <LiveStrip live={live} day={day} now={now} />
         {sameDay(day, now) && (
@@ -282,10 +290,12 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
   const task = tasks.find((t) => t.id === form.taskId);
   const validTimes = form.startAt && form.endAt && form.startAt < form.endAt;
   const conflicts = validTimes ? findConflicts(schedule.bookings, form.gpuId, form.startAt, form.endAt) : [];
+  const past = validTimes ? pastProblem(form.startAt, form.endAt) : null;
   const minutes = validTimes ? (parseTime(form.endAt) - parseTime(form.startAt)) / 60000 : DEFAULT_MINUTES;
+  const from = validTimes && parseTime(form.startAt) > earliestStart() ? parseTime(form.startAt) : earliestStart();
   const alt =
-    conflicts.length > 0
-      ? earliestSlot(schedule.bookings, activeGpus.map((g) => g.id), form.gpuId, parseTime(form.startAt), minutes)
+    conflicts.length > 0 || past
+      ? earliestSlot(schedule.bookings, activeGpus.map((g) => g.id), form.gpuId, from, minutes)
       : null;
   const altGpu = alt && schedule.gpus.find((g) => g.id === alt.gpuId);
   const set = (changes) => setForm({ ...form, ...changes });
@@ -345,6 +355,7 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
           id="gpu-form-start"
           type="datetime-local"
           step={1800}
+          min={toTimeString(earliestStart())}
           value={form.startAt}
           onChange={(e) => {
             // Keep the duration when the start moves.
@@ -366,6 +377,8 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
       {form.taskId !== OTHER && <TaskProgress task={task} startAt={form.startAt} endAt={form.endAt} />}
       {!validTimes ? (
         <p className="gpu-check bad">End time must be after start time.</p>
+      ) : past ? (
+        <p className="gpu-check bad">{past}</p>
       ) : conflicts.length > 0 ? (
         <p className="gpu-check bad">
           Overlaps {conflicts.map((c) => `${bookingTitle(c)} (${formatRange(c.startAt, c.endAt)})`).join(", ")}.
@@ -381,7 +394,7 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
       {error && <p className="msg-error-inline" role="alert">{error}</p>}
 
       <div className="gpu-actions">
-        <button type="submit" className="btn primary" disabled={busy}>
+        <button type="submit" className="btn primary" disabled={busy || Boolean(past)}>
           Book
         </button>
         {alt && (
@@ -412,6 +425,10 @@ function BookingDetail({ booking, schedule, task, onAction, onSave, onShowTask, 
   }, [booking.id, booking.gpuId, booking.startAt, booking.endAt]);
 
   const changed = gpuId !== booking.gpuId || startAt !== booking.startAt || endAt !== booking.endAt;
+  // Moving it (new start or GPU) must start from now on; a new end must be later than now.
+  const past = changed
+    ? pastProblem(startAt, endAt, { startChanged: gpuId !== booking.gpuId || startAt !== booking.startAt })
+    : null;
   const activeGpus = schedule.gpus.filter((g) => g.active || g.id === booking.gpuId);
 
   return (
@@ -478,13 +495,14 @@ function BookingDetail({ booking, schedule, task, onAction, onSave, onShowTask, 
       {kind === "blocked" && (
         <p className="msg-warning">Job can start once all prerequisites are done.</p>
       )}
+      {past && <p className="gpu-check bad">{past}</p>}
       {error && <p className="msg-error-inline" role="alert">{error}</p>}
       <div className="gpu-actions">
         {changed && (
           <button
             type="button"
             className="btn primary"
-            disabled={busy}
+            disabled={busy || Boolean(past)}
             onClick={() => {
               const changes = {};
               if (gpuId !== booking.gpuId) changes.gpuId = gpuId;
@@ -793,26 +811,13 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
   const openForm = useCallback(
     (taskId, gpuId, start) => {
       if (!schedule) return;
-      const ids = schedule.gpus.filter((g) => g.active).map((g) => g.id);
       const task = board.tasks.find((t) => t.id === taskId);
-      const minutes = bookingMinutesFor(task, DEFAULT_MINUTES);
       let slot;
       if (gpuId) {
+        const minutes = bookingMinutesFor(task, DEFAULT_MINUTES);
         slot = { gpuId, startAt: toTimeString(start), endAt: toTimeString(addMinutes(start, minutes)) };
       } else {
-        // Continue after the task's last planned or running booking (on its GPU if
-        // possible), so the timeline opens on that day instead of today.
-        const own = schedule.bookings
-          .filter((b) => b.taskId && b.taskId === taskId && ACTIVE_BOOKING.has(b.status))
-          .sort((a, b) => (a.endAt < b.endAt ? 1 : -1));
-        let from = nextHalfHour();
-        let preferred = ids[0];
-        if (own.length > 0) {
-          const lastEnd = parseTime(own[0].endAt);
-          if (lastEnd > from) from = lastEnd;
-          if (ids.includes(own[0].gpuId)) preferred = own[0].gpuId;
-        }
-        slot = earliestSlot(schedule.bookings, ids, preferred, from, minutes);
+        slot = suggestSlot(task, schedule, DEFAULT_MINUTES);
       }
       if (!slot) return;
       setForm({ taskId: taskId ?? "", label: "", ...slot });
@@ -862,9 +867,10 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
     setActionError("");
     setNotice("");
     try {
-      apply(await updateBooking(id, changes));
+      const resp = await updateBooking(id, changes);
+      apply(resp);
       setSelectedId(id);
-      setNotice("Booking updated.");
+      setNotice(["Booking updated.", resp.taskNotice].filter(Boolean).join(" "));
       return true;
     } catch (err) {
       setSelectedId(id);
@@ -892,6 +898,9 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       origE: parseTime(item.endAt),
       dayStart: day,
       dayEnd: addMinutes(day, DAY_MIN),
+      // A block can't be dragged into the past (the server would refuse it).
+      minStart: earliestStart(),
+      minEnd: earliestEnd(),
       current: null,
     };
     dragRef.current = session;
@@ -903,7 +912,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       }
       session.moved = true;
       const delta = Math.round(dx / session.pxPerMin / SNAP_MIN) * SNAP_MIN;
-      const { origS, origE, dayStart, dayEnd } = session;
+      const { origS, origE, dayStart, dayEnd, minStart, minEnd } = session;
       let start = origS;
       let end = origE;
       let gpuId = item.gpuId;
@@ -912,6 +921,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
         // Keep a block that was fully visible inside the day it is shown on.
         if (origS >= dayStart) shift = Math.max(shift, (dayStart - origS) / 60000);
         if (origE <= dayEnd) shift = Math.min(shift, (dayEnd - origE) / 60000);
+        shift = Math.max(shift, (minStart - origS) / 60000); // not into the past
         start = addMinutes(origS, shift);
         end = addMinutes(origE, shift);
         const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.(".gpu-track");
@@ -919,10 +929,12 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       } else if (mode === "start") {
         start = addMinutes(origS, delta);
         if (origS >= dayStart && start < dayStart) start = dayStart;
+        if (start < minStart) start = minStart;
         if (start > addMinutes(origE, -SNAP_MIN)) start = addMinutes(origE, -SNAP_MIN);
       } else {
         end = addMinutes(origE, delta);
         if (origE <= dayEnd && end > dayEnd) end = dayEnd;
+        if (end < minEnd) end = minEnd;
         if (end < addMinutes(origS, SNAP_MIN)) end = addMinutes(origS, SNAP_MIN);
       }
       session.current = { id: item.id, gpuId, startAt: toTimeString(start), endAt: toTimeString(end) };
@@ -1047,7 +1059,8 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       apply(resp);
       setForm(null);
       setSelectedId(resp.bookingId);
-      setNotice(resp.warning || "Booked.");
+      // The task's planned time may have stretched to cover the booking.
+      setNotice([resp.warning || "Booked.", resp.taskNotice].filter(Boolean).join(" "));
     } catch (err) {
       setActionError(err.message);
       load();
@@ -1097,6 +1110,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
         <h2>GPU schedule</h2>
         <span className="hint">
           Click a slot to book. Drag blocks to move (including across GPUs) or resize edges. No overlaps per GPU.
+          A task's planned time on the Timeline follows its bookings.
         </span>
       </div>
       <div className="gpu-body">
@@ -1175,7 +1189,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
           </div>
         )}
 
-        <div className="gpu-scroll">
+        <div className="gpu-timeslots">
           <div className={`gpu-grid ${drag ? "is-dragging" : ""}`}>
             <div />
             <div className="gpu-hours" aria-hidden="true">
@@ -1198,8 +1212,12 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
                 renderBlock={renderBlock}
                 onPickTime={(gpuId, start) => {
                   if (suppressClick.current) return;
+                  // The hour that is under way starts at the next half hour; past
+                  // hours are shaded and can't be clicked (see GpuRow).
+                  const from = earliestStart();
+                  if (addMinutes(start, 60) <= from) return;
                   const keep = form?.taskId ?? need[0]?.id ?? "";
-                  openForm(keep, gpuId, start);
+                  openForm(keep, gpuId, start < from ? from : start);
                 }}
               />
             ))}

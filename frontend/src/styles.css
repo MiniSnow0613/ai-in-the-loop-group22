@@ -1418,9 +1418,11 @@ p {
   background: var(--panel-primary-head);
 }
 
+/* Everything on the GPU schedule is laid out in full: no inner scrolling, so
+   the timeslots stay in view while using the booking form below them. The page
+   scrolls instead (see the GPU tab layout rules below). */
 .gpu-body {
   flex: 1;
-  overflow: auto;
   padding: 14px 16px 16px;
   display: flex;
   flex-direction: column;
@@ -1448,13 +1450,11 @@ p {
   flex: 1;
 }
 
-.gpu-scroll {
-  overflow-x: auto;
-}
-
+/* The whole day always fits the width: no sideways scrolling that hides the GPU
+   names or part of the day. The label column narrows a little on small screens. */
 .gpu-grid {
   display: grid;
-  grid-template-columns: 150px minmax(520px, 1fr);
+  grid-template-columns: clamp(96px, 18%, 150px) minmax(0, 1fr);
   row-gap: 7px;
 }
 
@@ -1517,20 +1517,18 @@ p {
   outline-offset: 1px;
 }
 
+/* GPU names, details and live status wrap onto more lines instead of being cut
+   off; the row grows to fit. */
 .gpu-label strong {
   font-size: 0.85rem;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .gpu-label .muted {
   font-size: 0.75rem;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .gpu-label-input {
@@ -1557,6 +1555,7 @@ p {
 
 .gpu-track {
   position: relative;
+  align-self: center; /* stays centred when a wrapped GPU label makes the row taller */
   height: 42px;
   cursor: crosshair;
   border: 1px solid var(--line);
@@ -1746,12 +1745,31 @@ p {
   line-height: 1.45;
 }
 
+/* Label | input rows (hours, GPUs at once, memory), then the hint and buttons. */
 .gpu-hours-form {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto 90px 1fr;
   align-items: center;
-  gap: 6px;
+  gap: 6px 8px;
   font-size: 0.85rem;
+}
+
+.gpu-hours-form label {
+  grid-column: 1;
+}
+
+.gpu-hours-form input {
+  grid-column: 2;
+}
+
+.gpu-hours-form .gpu-form-hint {
+  grid-column: 1 / -1;
+  margin: 2px 0;
+  font-size: 0.78rem;
+}
+
+.gpu-hours-form .btn {
+  justify-self: start;
 }
 
 .gpu-hours-form label {
@@ -1801,6 +1819,20 @@ p {
   bottom: 0;
   border-left: 2px solid var(--dot-done);
   pointer-events: none;
+}
+
+/* Time before now: greyed out, not clickable for booking (blocks sit on top). */
+.gpu-past {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--muted) 10%, transparent) 0 4px,
+    color-mix(in srgb, var(--muted) 4%, transparent) 4px 8px
+  );
+  cursor: not-allowed;
 }
 
 .gpu-legend {
@@ -1881,9 +1913,7 @@ p {
   max-width: 100%;
   font-size: 0.7rem;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .gpu-live-dot {
@@ -2320,6 +2350,28 @@ dialog.ai-settings { width: min(460px, calc(100vw - 24px)); }
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   border-radius: 4px;
+}
+
+/* ---------- GPU schedule tab: the page grows with the schedule ---------- */
+/* The GPU panel shows all of its content and the page scrolls; the AI
+   Assistant (and its resize handle) stays in view beside it. */
+@media (min-width: 901px) {
+  .layout:has(.gpu-panel) {
+    height: auto;
+    min-height: 100vh;
+    align-items: start;
+  }
+
+  .layout:has(.gpu-panel)>.work {
+    min-height: calc(100vh - 28px);
+  }
+
+  .layout:has(.gpu-panel)>.chat,
+  .layout:has(.gpu-panel)>.split-handle {
+    position: sticky;
+    top: 14px;
+    height: calc(100vh - 28px);
+  }
 }
 
 /* ---------- Narrow screens: stack everything ---------- */

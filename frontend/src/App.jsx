@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createMember, createTask, deleteMember, deleteTask, fetchBoard, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
+import { createMember, createTask, deleteMember, deleteTask, fetchBoard, fetchGpuSchedule, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
 import ChatPanel from "./ChatPanel.jsx";
 import GpuSchedule from "./GpuSchedule.jsx";
 import ManageMembers from "./ManageMembers.jsx";
@@ -7,7 +7,8 @@ import NewTaskForm from "./NewTaskForm.jsx";
 import SplitHandle, { loadPanelSizes, savePanelSizes } from "./SplitHandle.jsx";
 import TaskDetail from "./TaskDetail.jsx";
 import WeekTimeline from "./WeekTimeline.jsx";
-import { addDays, daysBetween, isScheduled, startOfWeek, todayStr } from "./dates.js";
+import { addDays, addMinutes, dayStart, isScheduled, startOfWeek, todayStr } from "./dates.js";
+import { dropLengthMinutes } from "./timelineLayout.js";
 import { cardBand } from "./gpuState.js";
 import { formatWorkHours, isAiHours, isAiWork, starText } from "./workload.js";
 import { shownIssues } from "./scheduleIssues.js";
@@ -219,6 +220,20 @@ export default function App() {
     return () => clearInterval(timer);
   }, [load]);
 
+  // GPUs and bookings for the Timeline's free GPU time, read again with every
+  // board update. Only a hint: when it can't be loaded, the colours are left out.
+  const [gpuSchedule, setGpuSchedule] = useState(null);
+  useEffect(() => {
+    if (!board || view !== "tasks") return undefined;
+    let stale = false;
+    fetchGpuSchedule()
+      .then((data) => !stale && setGpuSchedule(data))
+      .catch(() => !stale && setGpuSchedule(null));
+    return () => {
+      stale = true;
+    };
+  }, [board, view]);
+
   // While the AI is estimating a card's GPU need or workload, check back sooner than the normal poll.
   const estimating = Boolean(
     board?.tasks.some((t) => t.gpuEstimate?.status === "pending" || t.workEstimate?.status === "pending")
@@ -250,10 +265,14 @@ export default function App() {
     }
   };
 
-  // Same-member overlaps are allowed and not announced; other warnings are.
+  // Same-member overlaps are allowed and not announced; other warnings are,
+  // and so are GPU bookings that moved along with the task.
   const showWarnings = (data) => {
-    const warnings = shownIssues(data?.warnings);
-    setNotice(warnings.length ? { kind: "warning", messages: warnings.map((w) => w.message) } : null);
+    const messages = shownIssues(data?.warnings).map((w) => w.message);
+    const kind = messages.length ? "warning" : "info";
+    const moved = data?.movedBookings || 0;
+    if (moved) messages.push(`Moved ${moved} GPU booking${moved === 1 ? "" : "s"} along with the task.`);
+    setNotice(messages.length ? { kind, messages } : null);
   };
 
   // One schedule change = one request. The card moves at once; if the server
@@ -275,19 +294,18 @@ export default function App() {
     }
   };
 
-  // Dropped on a member/day cell of the Timeline.
-  const handleTimelineDrop = (taskId, memberId, date) => {
+  // Dropped on a member column of the Timeline, at a start time.
+  const handleTimelineDrop = (taskId, memberId, start) => {
     setDragging(null);
     const task = board?.tasks.find((t) => t.id === taskId);
     if (!task) return;
-    if (isScheduled(task) && task.assigneeId === memberId && task.plannedStart === date) return;
-    // A new card covers just the dropped day (work hours don't decide the
-    // length); a scheduled one moves with its number of days kept.
-    const length = isScheduled(task) ? daysBetween(task.plannedStart, task.plannedEnd) : 0;
-    saveSchedule(taskId, { assigneeId: memberId, plannedStart: date, plannedEnd: addDays(date, length) });
+    if (isScheduled(task) && task.assigneeId === memberId && task.plannedStart === start) return;
+    // A scheduled card moves with its length kept; a new one gets the length of
+    // its GPU run, or a day without one (work hours don't decide the length).
+    saveSchedule(taskId, { assigneeId: memberId, plannedStart: start, plannedEnd: addMinutes(start, dropLengthMinutes(task)) });
   };
 
-  // A card's top or bottom edge was dragged on the Timeline (only dates change).
+  // A card's top or bottom edge was dragged on the Timeline (only times change).
   const handleTimelineResize = (taskId, plannedStart, plannedEnd) =>
     saveSchedule(taskId, { plannedStart, plannedEnd });
 
@@ -311,7 +329,9 @@ export default function App() {
     const target = board?.tasks.find((t) => t.id === taskId);
     if (target && isScheduled(target)) {
       const shown = startOfWeek(week);
-      if (target.plannedEnd < shown || target.plannedStart > addDays(shown, 6)) setWeek(startOfWeek(target.plannedStart));
+      if (target.plannedEnd <= dayStart(shown) || target.plannedStart >= dayStart(addDays(shown, 7))) {
+        setWeek(startOfWeek(target.plannedStart));
+      }
     }
     setHighlightId(taskId);
     clearTimeout(highlightTimer.current);
@@ -494,7 +514,7 @@ export default function App() {
           )}
           {notice && !error && (
             <div className={`schedule-notice ${notice.kind}`} role="status">
-              <span>Saved with warnings:</span>
+              <span>{notice.kind === "info" ? "Saved:" : "Saved with warnings:"}</span>
               <ul>
                 {notice.messages.map((m) => (
                   <li key={m}>{m}</li>
@@ -529,6 +549,7 @@ export default function App() {
               selectedId={selected?.id}
               highlightId={highlightId}
               gpuInfo={cardBand}
+              gpuSchedule={gpuSchedule}
             />
             <SplitHandle
               orientation="horizontal"

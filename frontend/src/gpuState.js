@@ -62,6 +62,25 @@ export function nextHalfHour(now = new Date()) {
   return d;
 }
 
+/*
+ * Bookings are plans for the future (the server refuses the rest, see gpu.py):
+ * a new or moved booking starts from now on, and an end time is later than now.
+ */
+
+/** Earliest start for a new or moved booking: now, rounded up to the half-hour grid. */
+export const earliestStart = (now = new Date()) => nextHalfHour(now);
+
+/** Earliest end a booking can be given: later than now, on the half-hour grid. */
+export const earliestEnd = (now = new Date()) => nextHalfHour(addMinutes(now, 1));
+
+/** Why these times can't be saved because they are in the past, or null. */
+export function pastProblem(startAt, endAt, { startChanged = true, now = new Date() } = {}) {
+  const current = toTimeString(now);
+  if (startChanged && startAt < current) return "Starts in the past. Pick a start time from now on.";
+  if (endAt <= current) return "Ends in the past. Pick an end time later than now.";
+  return null;
+}
+
 function dayLabel(d, today) {
   if (sameDay(d, today)) return "Today";
   if (sameDay(d, addMinutes(startOfDay(today), 24 * 60))) return "Tomorrow";
@@ -140,11 +159,49 @@ export function remainingHours(task) {
 
 export const isAiEstimate = (task) => task.gpuHoursSource === "ai";
 
-/** Minutes for a new booking of this task: what is left of its total, else the default. */
+/** Minutes the task's whole GPU run takes on the GPUs it uses at once, or 0 when unknown. */
+export function runMinutes(task) {
+  return task.needsGpu && task.gpuHours ? (task.gpuHours / (task.gpuCount || 1)) * 60 : 0;
+}
+
+/** Minutes for a new booking (one GPU) of this task: its share of what is left, else the default. */
 export function bookingMinutesFor(task, fallback) {
   const left = task ? remainingHours(task) : null;
   if (!left) return fallback;
-  return Math.min(14 * 24 * 60, Math.max(30, Math.round(left * 2) * 30));
+  return Math.min(14 * 24 * 60, Math.max(30, Math.ceil((left / (task.gpuCount || 1)) * 2) * 30));
+}
+
+/** Active GPUs with enough memory for the task (unknown size counts, like the server). */
+export function eligibleGpus(gpus, task) {
+  return gpus.filter((g) => g.active && (!task?.gpuMemoryGb || g.memoryGb == null || g.memoryGb >= task.gpuMemoryGb));
+}
+
+/**
+ * The slot suggested for the next booking of a task: { gpuId, startAt, endAt }.
+ * A run on several GPUs gets the same time on each; otherwise it continues
+ * after the task's last booking, or starts at the task's planned start, so the
+ * booking matches the Timeline whenever that time is free.
+ */
+export function suggestSlot(task, { gpus, bookings }, fallback, now = new Date()) {
+  const usable = eligibleGpus(gpus, task);
+  const ids = (usable.length ? usable : gpus.filter((g) => g.active)).map((g) => g.id);
+  const own = bookings
+    .filter((b) => task && b.taskId === task.id && ACTIVE_BOOKING.has(b.status))
+    .sort((a, b) => (a.endAt < b.endAt ? 1 : -1));
+  const last = own[0];
+  let from = nextHalfHour(now);
+  if (last) {
+    const together = own.filter((b) => b.startAt === last.startAt && b.endAt === last.endAt);
+    if (together.length < (task.gpuCount || 1) && parseTime(last.startAt) >= from) {
+      const other = ids.find((id) => findConflicts(bookings, id, last.startAt, last.endAt).length === 0);
+      if (other) return { gpuId: other, startAt: last.startAt, endAt: last.endAt };
+    }
+    if (parseTime(last.endAt) > from) from = parseTime(last.endAt);
+  } else if (task?.plannedStart && parseTime(task.plannedStart) > from) {
+    from = parseTime(task.plannedStart);
+  }
+  const preferred = last && ids.includes(last.gpuId) ? last.gpuId : ids[0];
+  return earliestSlot(bookings, ids, preferred, from, bookingMinutesFor(task, fallback));
 }
 
 /** "Needs a GPU · ~6h · AI estimate", "Needs a GPU · 4h left of 10h", … */

@@ -89,9 +89,11 @@ GPUS = [
 ]
 
 
-# Planned dates on the Timeline, as (first day, last day) counted from Monday of
+# Planned time on the Timeline, as (first day, last day) counted from Monday of
 # the week the demo is built (0 = that Monday), plus estimated human work hours.
-# Finished work is in the past; the four Task Pool cards have no dates.
+# A task runs from 09:00 on its first day to 18:00 on its last day. Finished
+# work is in the past; the four Task Pool cards have no time.
+DAY_START, DAY_END = "09:00", "18:00"
 PLAN = {
     "demo-sim-scene": (-7, -6, 12),
     "demo-dataset-1": (-3, -2, 8),
@@ -110,7 +112,8 @@ def planned_dates(today=None):
     today = today or date.today()
     monday = today - timedelta(days=today.weekday())
     return {
-        tid: ((monday + timedelta(days=a)).isoformat(), (monday + timedelta(days=b)).isoformat(), hours)
+        tid: (f"{(monday + timedelta(days=a)).isoformat()}T{DAY_START}",
+              f"{(monday + timedelta(days=b)).isoformat()}T{DAY_END}", hours)
         for tid, (a, b, hours) in PLAN.items()
     }
 
