@@ -95,3 +95,7 @@
 **What:** Moving or resizing a booking now moves the task's start and end by the same amount, instead of only stretching the task. If the schedule rules don't allow that, the task is stretched, or stays when it still covers the booking. A GPU task dropped from the Task Pool gets the length of its GPU run instead of a day, and a suggested booking starts at the task's planned time when a GPU is free then. The Timeline colours free GPU time on the day axis, and across the columns while a GPU task is dragged or resized.
 **Why:** Stretching left the old time behind, so after a few moves a 4-hour run sat inside a task of several days. Users also could not see when a GPU was free until a drop was refused.
 **Alternative rejected:** Creating a booking automatically when a task is dropped. Planned times still never create bookings; the user books on the GPU schedule.
+
+## 2026-12-16 — Transfer code steward
+**What:** Handed over the code steward role from wachsu to YinXuan1223.
+**Why:** Routine role rotation / workload balancing.
