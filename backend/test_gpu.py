@@ -311,6 +311,16 @@ def test_demo_board_has_two_gpus_and_reset_clears_bookings(tmp_path):
     assert len(data["gpus"]) == 2 and data["bookings"] == []
 
 
+def test_can_detect_gpus_reflects_nvidia_smi_availability(monkeypatch, tmp_path):
+    monkeypatch.setattr("gpu.shutil.which", lambda _cmd: None)
+    cloud_client = create_app(tmp_path / "cloud.db").test_client()
+    assert schedule(cloud_client)["canDetectGpus"] is False
+
+    monkeypatch.setattr("gpu.shutil.which", lambda _cmd: "/usr/bin/nvidia-smi")
+    local_client = create_app(tmp_path / "local.db").test_client()
+    assert schedule(local_client)["canDetectGpus"] is True
+
+
 # ---------- no booking in the past ----------
 
 @pytest.fixture

@@ -714,27 +714,29 @@ function ManageGpus({ schedule, onApply, onClose }) {
           </form>
         </div>
 
-        <div className="gpu-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={() =>
-              run(detectGpus, (resp) => {
-                const found = `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}`;
-                const updated = resp.updated?.length ? ` Updated model and memory of ${resp.updated.join(", ")}.` : "";
-                return resp.added.length > 0
-                  ? `${found}, added ${resp.added.join(", ")}.${updated}`
-                  : `${found}. All are already in the list.${updated}`;
-              })
-            }
-          >
-            Detect GPUs on this machine
-          </button>
-          <span className="muted">
-            Runs nvidia-smi on the server host. The model and memory also tell the AI how long training takes.
-          </span>
-        </div>
+        {Boolean(schedule.canDetectGpus) && (
+          <div className="gpu-actions">
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() =>
+                run(detectGpus, (resp) => {
+                  const found = `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}`;
+                  const updated = resp.updated?.length ? ` Updated model and memory of ${resp.updated.join(", ")}.` : "";
+                  return resp.added.length > 0
+                    ? `${found}, added ${resp.added.join(", ")}.${updated}`
+                    : `${found}. All are already in the list.${updated}`;
+                })
+              }
+            >
+              Detect GPUs on this machine
+            </button>
+            <span className="muted">
+              Runs nvidia-smi on the server host. The model and memory also tell the AI how long training takes.
+            </span>
+          </div>
+        )}
         {notice && <p className="msg info">{notice}</p>}
         {error && <p className="msg-error-inline" role="alert">{error}</p>}
       </div>

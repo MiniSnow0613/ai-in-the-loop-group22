@@ -78,10 +78,10 @@ def seed_default_gpu(conn, ts):
         return
     if conn.execute("SELECT 1 FROM gpus").fetchone() is None:
         conn.execute(
-            "INSERT INTO gpus (id, name, memory_gb, active, position) VALUES (?, ?, NULL, 1, 0)",
+            "INSERT OR IGNORE INTO gpus (id, name, memory_gb, active, position) VALUES (?, ?, NULL, 1, 0)",
             DEFAULT_GPU,
         )
-    conn.execute("INSERT INTO meta (key, value) VALUES ('gpus_seeded', ?)", (ts,))
+    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('gpus_seeded', ?)", (ts,))
 
 
 def current_time():
@@ -298,7 +298,7 @@ def schedule_resources(conn):
     }
 
 
-def build_schedule(conn):
+def build_schedule(conn, can_detect_gpus=None):
     shown = shown_gpu_ids(conn)
     upcoming = {
         r["gpu_id"]: r["n"]
@@ -324,7 +324,8 @@ def build_schedule(conn):
         for r in conn.execute(BOOKING_SELECT + " ORDER BY b.start_at, b.id")
         if shown is None or r["gpu_id"] in shown
     ]
-    return {"gpus": gpus, "bookings": bookings}
+    can_detect = (shutil.which("nvidia-smi") is not None) if can_detect_gpus is None else bool(can_detect_gpus)
+    return {"gpus": gpus, "bookings": bookings, "canDetectGpus": can_detect}
 
 
 def find_conflicts(conn, gpu_id, start, end, exclude_id=None):
@@ -803,7 +804,8 @@ def add_found_gpus(conn, found):
     return added, updated
 
 
-def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpus, monitor=None, load_tasks=None):
+def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpus, monitor=None, load_tasks=None,
+                        can_detect=None):
     """GPU list + booking endpoints. Every write returns the fresh schedule.
 
     `load_tasks(conn)` gives the board's tasks in schedule.py's form; with it,
@@ -811,6 +813,11 @@ def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpu
     """
     monitor = monitor or LocalGpuMonitor()
     app.config["GPU_MONITOR"] = monitor
+    if can_detect is None:
+        if detector is detect_local_gpus:
+            can_detect = lambda: shutil.which("nvidia-smi") is not None
+        else:
+            can_detect = lambda: True
 
     def handle(fn):
         def wrapper(*args, **kwargs):
@@ -825,11 +832,15 @@ def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpu
 
     def schedule_response(**extra):
         conn = db()
-        return jsonify(schedule=build_schedule(conn), board=build_board(conn), **extra)
+        return jsonify(
+            schedule=build_schedule(conn, can_detect_gpus=can_detect()),
+            board=build_board(conn),
+            **extra,
+        )
 
     @app.get("/api/gpus")
     def get_schedule():
-        return jsonify(build_schedule(db()))
+        return jsonify(build_schedule(db(), can_detect_gpus=can_detect()))
 
     @app.get("/api/gpus/local")
     def get_local_gpus():

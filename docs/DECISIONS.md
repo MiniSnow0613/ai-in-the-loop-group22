@@ -78,6 +78,9 @@
 **Why:** With two sources, a variable left in the PowerShell window overwrote the provider and key saved in AI settings on every restart, and `flask run` did not read `.env` at all. One source means what the user saved is what the server uses.
 **Alternatives considered:** Keep both and let `.env` win. Rejected: users still could not tell which value was in use, and the README had to explain two setups.
 
+## 2026-12-14 — Cloud Turso + Render hosting, cloud AI settings store, and one-step deploy script
+**What:** Ported the Turso Hrana HTTP v2 client (`backend/db.py`), shared team passcode authentication (`backend/auth.py`), and Render Docker configuration (`Dockerfile`, `render.yaml`, `backend/wsgi.py`) onto `main`. Added `backend/ai_store.py` so in cloud mode (`TURSO_DATABASE_URL` set) AI provider, model, and API keys selected in the **AI settings** dialog are persisted automatically in Turso (`ai_settings` table) with per-browser overrides (`board_ai_profile` `HttpOnly` cookie) falling back to a shared board default (`scope = 'default'`). Added a pure-Python stdlib provisioning script (`scripts/deploy_cloud.py`) that automates Turso DB/token creation and Render Free Docker Web Service creation without requiring extra CLIs or upfront AI keys.
+**Why:** Lets any team host a permanent, cross-network URL without keeping a local Flask server running, preserves AI settings across Render cold starts and redeploys, lets teammates either share the board default or use their own AI keys/models, and replaces ~15 manual dashboard steps with one script. Local SQLite mode keeps `backend/.env` and `127.0.0.1`-only AI settings editing unchanged.
 ## 2026-12-16 — Transfer code steward
 **What:** Handed over the code steward role from wachsu to YinXuan1223.
 **Why:** Routine role rotation / workload balancing.

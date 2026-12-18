@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import { fetchAiModels, saveAiSettings } from "./api.js";
+import { fetchAiModels, resetAiSettings, saveAiSettings } from "./api.js";
 
 /**
  * Dialog to pick the AI provider and model and paste its API key. The key is
- * sent to Flask once and saved in backend/.env; the server never sends it back,
- * so the dialog only shows whether a key is saved. The model list comes live
- * from the provider and holds free chat models only. Only the browser on the
- * server's own machine may save (status.canEdit), so LAN teammates cannot
- * replace the key.
+ * sent to Flask once and saved in backend/.env (local mode) or Turso (cloud
+ * mode); the server never sends it back, so the dialog only shows whether a
+ * key is saved. In cloud mode, each browser can store personal AI settings or
+ * save them as the shared board default fallback.
  */
 export default function AiSettings({ status, onSaved, onClose }) {
   const dialogRef = useRef(null);
   const providers = status?.providers || [];
+  const isCloud = status?.storage === "cloud";
   const [provider, setProvider] = useState(status?.provider || providers[0]?.key || "");
   const chosen = providers.find((p) => p.key === provider);
   const [model, setModel] = useState(chosen?.model || "");
   const [apiKey, setApiKey] = useState("");
+  const [saveAsDefault, setSaveAsDefault] = useState(() => isCloud && !status?.hasDefault);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,7 +61,7 @@ export default function AiSettings({ status, onSaved, onClose }) {
     setError("");
     setNotice("");
     try {
-      const next = await saveAiSettings(provider, model, newKey);
+      const next = await saveAiSettings(provider, model, newKey, isCloud ? saveAsDefault : undefined);
       setApiKey("");
       onSaved(next);
       if (newKey && !hasKey) {
@@ -69,6 +70,28 @@ export default function AiSettings({ status, onSaved, onClose }) {
       } else {
         dialogRef.current?.close();
       }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetPersonal = async () => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await resetAiSettings();
+      const nextProviders = next?.providers || [];
+      const nextProv = next?.provider || nextProviders[0]?.key || "";
+      const nextChosen = nextProviders.find((p) => p.key === nextProv);
+      setProvider(nextProv);
+      setModel(nextChosen?.model || next?.model || "");
+      setApiKey("");
+      setSaveAsDefault(!next?.hasDefault);
+      setNotice("Switched back to the board default AI settings.");
+      onSaved(next);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -93,7 +116,19 @@ export default function AiSettings({ status, onSaved, onClose }) {
 
       {!canEdit && (
         <p className="msg-error-inline" role="alert">
-          AI settings can only be changed on the computer that runs the server.
+          {isCloud
+            ? "AI settings can only be changed when BOARD_PASSCODE is enabled on the cloud server."
+            : "AI settings can only be changed on the computer that runs the server."}
+        </p>
+      )}
+
+      {isCloud && canEdit && (
+        <p className="muted ai-settings-scope" data-testid="ai-settings-scope">
+          {status.hasPersonal
+            ? "Using your personal AI settings (stored in the cloud)."
+            : status.hasDefault
+              ? "Using the shared board default AI settings."
+              : "No board default key saved yet."}
         </p>
       )}
 
@@ -163,9 +198,30 @@ export default function AiSettings({ status, onSaved, onClose }) {
                 : `${models.list.length} free ${models.list.length === 1 ? "model" : "models"} available. Answers can differ between models; the default is the one we tested.`}
         </p>
 
+        {isCloud && canEdit && (
+          <label className="ai-settings-checkbox">
+            <input
+              type="checkbox"
+              checked={saveAsDefault}
+              disabled={busy}
+              onChange={(e) => setSaveAsDefault(e.target.checked)}
+            />
+            <span>Save as board default (shared fallback for teammates)</span>
+          </label>
+        )}
+
         <p className="muted ai-settings-note">
-          The key is saved in <code>backend/.env</code> on the server and is never shown again. Pasting a new key
-          replaces the saved one.
+          {isCloud ? (
+            <>
+              Keys are saved automatically in the cloud database (never shown again) and persist across restarts.
+              Pasting a new key replaces the saved one for the selected scope.
+            </>
+          ) : (
+            <>
+              The key is saved in <code>backend/.env</code> on the server and is never shown again. Pasting a new key
+              replaces the saved one.
+            </>
+          )}
           {provider === "gemini" && " On Gemini's free tier, Google may use prompts to improve its products."}
         </p>
 
@@ -177,6 +233,11 @@ export default function AiSettings({ status, onSaved, onClose }) {
         )}
 
         <div className="form-actions">
+          {isCloud && canEdit && status?.hasPersonal && (
+            <button type="button" className="btn" disabled={busy} onClick={resetPersonal}>
+              Use board default
+            </button>
+          )}
           <button type="button" className="btn" onClick={() => dialogRef.current?.close()}>
             {notice ? "Close" : "Cancel"}
           </button>

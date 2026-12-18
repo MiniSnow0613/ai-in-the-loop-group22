@@ -10,9 +10,12 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, abort, g, jsonify, request, send_from_directory
+from flask import Flask, abort, g, jsonify, make_response, request, send_from_directory
 
+import ai_store
 import ai_suggest
+import auth
+import db as db_mod
 import gpu
 import schedule
 from ai_suggest import AiSuggester, SuggestionError
@@ -109,6 +112,12 @@ CREATE TABLE IF NOT EXISTS gpu_bookings (
 );
 CREATE INDEX IF NOT EXISTS idx_gpu_bookings_gpu ON gpu_bookings (gpu_id, start_at);
 CREATE INDEX IF NOT EXISTS idx_gpu_bookings_task ON gpu_bookings (task_id);
+CREATE TABLE IF NOT EXISTS ai_settings (
+    scope TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (scope, key)
+);
 """
 
 # Columns added after the first CP2 version; added in place to older databases.
@@ -166,10 +175,7 @@ def now_iso():
 
 
 def connect(db_path):
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    return db_mod.connect(db_path)
 
 
 def task_columns(conn):
@@ -191,7 +197,7 @@ def migrate_legacy_dependencies(conn):
                WHERE depends_on IS NOT NULL AND depends_on <> id
                  AND depends_on IN (SELECT id FROM tasks)"""
         )
-    conn.execute("INSERT INTO meta (key, value) VALUES ('dependencies_migrated', ?)", (now_iso(),))
+    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('dependencies_migrated', ?)", (now_iso(),))
 
 
 def migrate_planned_dates(conn):
@@ -206,7 +212,8 @@ def migrate_planned_dates(conn):
 
 def init_db(db_path):
     """Create/upgrade tables and insert example data exactly once (tracked in meta)."""
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    if not db_mod.is_remote(db_path):
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
@@ -223,20 +230,20 @@ def init_db(db_path):
 
         if conn.execute("SELECT 1 FROM meta WHERE key = 'seeded'").fetchone() is None:
             conn.executemany(
-                "INSERT INTO members (id, name, position) VALUES (?, ?, ?)", SEED_MEMBERS
+                "INSERT OR IGNORE INTO members (id, name, position) VALUES (?, ?, ?)", SEED_MEMBERS
             )
             ts = now_iso()
             conn.executemany(
-                """INSERT INTO tasks
+                """INSERT OR IGNORE INTO tasks
                    (id, title, is_example, assignee_id, status, waiting_text, position, updated_at)
                    VALUES (?, ?, 1, NULL, 'todo', ?, ?, ?)""",
                 [(tid, title, wait, pos, ts) for tid, title, _, wait, pos in SEED_TASKS],
             )
             conn.executemany(
-                "INSERT INTO task_dependencies (task_id, prerequisite_id) VALUES (?, ?)",
+                "INSERT OR IGNORE INTO task_dependencies (task_id, prerequisite_id) VALUES (?, ?)",
                 [(tid, dep) for tid, _, deps, _, _ in SEED_TASKS for dep in deps],
             )
-            conn.execute("INSERT INTO meta (key, value) VALUES ('seeded', ?)", (ts,))
+            conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('seeded', ?)", (ts,))
         # Fill descriptions of example tasks (also for databases created before
         # the column existed); never overwrites a description already stored.
         conn.executemany(
@@ -749,18 +756,24 @@ ENV_FILE_LOCK = threading.Lock()
 
 
 def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_runner=None,
-               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None, gpu_monitor=None):
+               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None, passcode=None,
+               gpu_monitor=None):
     app = Flask(__name__, static_folder=None)
-    # Where the AI settings dialog saves the provider and keys (tests pass a temp file).
+    # Where the AI settings dialog saves the provider and keys in local mode (tests pass a temp file).
     app.config["ENV_PATH"] = str(env_path or LOCAL_ENV_PATH)
     # Fill missing AI estimates at start-up (on by default; BOARD_ESTIMATE_BACKLOG=0 turns it
     # off, which the tests do in conftest.py so no test triggers it by accident).
     if estimate_backlog is None:
         estimate_backlog = os.environ.get("BOARD_ESTIMATE_BACKLOG", "1").strip() != "0"
-    app.config["DB_PATH"] = str(db_path or os.environ.get("BOARD_DB_PATH") or DEFAULT_DB_PATH)
-    # Tests pass a fake suggester. The real one uses the provider, model and key saved
-    # in backend/.env by the AI settings dialog; shell environment variables are not read.
-    app.config["SUGGESTER"] = suggester or AiSuggester(environ=load_local_env(app.config["ENV_PATH"]))
+    target = db_mod.resolve_db_target(db_path=db_path, default_path=DEFAULT_DB_PATH)
+    app.config["DB_TARGET"] = target
+    app.config["DB_PATH"] = target.url if db_mod.is_remote(target) else target
+    use_cloud_ai = db_mod.is_remote(target) and suggester is None
+    # Tests pass a fake suggester. In local mode, the real one uses backend/.env;
+    # in cloud mode, each request reads board-default + per-browser settings from Turso.
+    app.config["SUGGESTER"] = suggester or AiSuggester(
+        environ={} if use_cloud_ai else load_local_env(app.config["ENV_PATH"])
+    )
     # Tests run GPU estimates inline; the server runs them on a background thread.
     app.config["GPU_ESTIMATE_RUNNER"] = gpu_estimate_runner or run_in_background
     # Live use of this machine's GPUs (nvidia-smi). BOARD_LOCAL_GPUS=0 turns it off,
@@ -771,12 +784,13 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         gpu_monitor = gpu.LocalGpuMonitor() if local_on else gpu.LocalGpuMonitor(query=gpu.no_local_gpus)
         sync_local = local_on
     app.config["GPU_MONITOR"] = gpu_monitor
-    init_db(app.config["DB_PATH"])
+    init_db(app.config["DB_TARGET"])
+    app.config["AUTH_REQUIRED"] = auth.register_auth(app, passcode=passcode)
     if sync_local:
         # This machine's GPUs go on the board at start-up; while they are there the
         # GPU schedule shows only them (gpu.shown_gpu_ids()). Without GPUs the board
         # keeps its default GPUs.
-        conn = connect(app.config["DB_PATH"])
+        conn = connect(app.config["DB_TARGET"])
         try:
             gpu.sync_local_gpus(conn, gpu_monitor)
         finally:
@@ -784,7 +798,7 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
 
     def db():
         if "db" not in g:
-            g.db = connect(app.config["DB_PATH"])
+            g.db = connect(app.config["DB_TARGET"])
         return g.db
 
     @app.teardown_appcontext
@@ -792,6 +806,10 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         conn = g.pop("db", None)
         if conn is not None:
             conn.close()
+
+    @app.get("/api/health")
+    def health():
+        return jsonify(status="ok", db="turso" if db_mod.is_remote(app.config["DB_TARGET"]) else "sqlite")
 
     @app.get("/api/board")
     def get_board():
@@ -1122,18 +1140,20 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             conn.rollback()
             return jsonify(error=f"The task was not added: the database rejected it ({e}).", code="db_error"), 500
         # Ask the AI about GPU use and workload in the background; the card shows up right away.
-        if can_estimate():
-            start_estimate(conn, id_map["new"], ESTIMATE_PARTS)
+        req_suggester, *_ = request_ai_context(conn)
+        if can_estimate(req_suggester):
+            start_estimate(conn, id_map["new"], ESTIMATE_PARTS, suggester=req_suggester)
         return jsonify(board=build_board(conn), createdId=id_map["new"]), 201
 
     # ---------- AI estimate for one task: GPU need + workload, one call, in the background ----------
 
-    def can_estimate():
-        suggester = app.config["SUGGESTER"]
-        return hasattr(suggester, "estimate_task") and suggester.configured()
+    def can_estimate(suggester=None):
+        target_suggester = suggester or app.config["SUGGESTER"]
+        return hasattr(target_suggester, "estimate_task") and target_suggester.configured()
 
-    def start_estimate(conn, task_id, parts):
+    def start_estimate(conn, task_id, parts, suggester=None):
         """Mark the estimate pending for `parts`; the other part keeps its values."""
+        target_suggester = suggester or app.config["SUGGESTER"]
         conn.execute(
             """UPDATE tasks SET gpu_estimate_status = 'pending', gpu_estimate_error = NULL,
                    estimate_gpu_wanted = ?, estimate_work_wanted = ?
@@ -1142,7 +1162,7 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         )
         conn.commit()
         app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_task_estimate(app.config["DB_PATH"], app.config["SUGGESTER"], task_id,
+            lambda: run_task_estimate(app.config["DB_TARGET"], target_suggester, task_id,
                                       monitor=app.config["GPU_MONITOR"])
         )
 
@@ -1153,9 +1173,10 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             abort(404, description="Task not found.")
         if row["status"] == "done":
             return jsonify(error="This task is already completed.", code="task_done"), 409
-        if not hasattr(app.config["SUGGESTER"], "estimate_task"):
+        req_suggester, *_ = request_ai_context(conn)
+        if not hasattr(req_suggester, "estimate_task"):
             return jsonify(error="AI estimates are not available.", code="unavailable"), 503
-        status = app.config["SUGGESTER"].status()
+        status = req_suggester.status()
         if not status.get("configured"):
             key_env = status.get("keyEnv") or "the API key"
             return (
@@ -1163,7 +1184,7 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
                         code="missing_key"),
                 503,
             )
-        start_estimate(conn, task_id, parts)
+        start_estimate(conn, task_id, parts, suggester=req_suggester)
         return jsonify(build_board(conn)), 202
 
     @app.post("/api/tasks/<task_id>/estimate")
@@ -1185,30 +1206,107 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     def is_local_request():
         return request.remote_addr in LOCAL_ADDRESSES
 
+    def can_edit_ai():
+        if db_mod.is_remote(app.config["DB_TARGET"]):
+            return is_local_request() or bool(app.config["AUTH_REQUIRED"])
+        return is_local_request()
+
+    def request_ai_context(conn, pid_override=None):
+        if not use_cloud_ai:
+            return app.config["SUGGESTER"], {}, {}, None
+        pid = pid_override if pid_override is not None else ai_store.parse_profile_id(
+            request.cookies.get(ai_store.PROFILE_COOKIE)
+        )
+        default_cfg = ai_store.load_scope(conn, ai_store.DEFAULT_SCOPE, SAVED_ENV_KEYS)
+        user_cfg = ai_store.load_scope(conn, ai_store.user_scope(pid), SAVED_ENV_KEYS) if pid else {}
+        merged = ai_store.merge_settings(default_cfg, user_cfg)
+        return AiSuggester(environ=merged), default_cfg, user_cfg, pid
+
+    def build_ai_status(conn, pid_override=None):
+        req_suggester, default_cfg, user_cfg, _ = request_ai_context(conn, pid_override=pid_override)
+        status = dict(req_suggester.status())
+        status["canEdit"] = can_edit_ai() and hasattr(req_suggester, "apply_settings")
+        if use_cloud_ai:
+            status["storage"] = "cloud"
+            status["hasDefault"] = ai_store.has_any_key(default_cfg)
+            status["hasPersonal"] = bool(user_cfg)
+        return status
+
+    def cache_scope_for(user_cfg, pid):
+        if not use_cloud_ai:
+            return "local"
+        return ai_store.user_scope(pid) if (pid and user_cfg) else ai_store.DEFAULT_SCOPE
+
     @app.get("/api/ai/status")
     def ai_status():
-        """Provider, model and whether its key is set. Never returns the key.
-        canEdit: this browser runs on the server's machine, so it may change AI settings."""
-        status = dict(app.config["SUGGESTER"].status())
-        status["canEdit"] = is_local_request() and hasattr(app.config["SUGGESTER"], "apply_settings")
-        return jsonify(status)
+        """Provider, model and whether its key is set. Never returns the key."""
+        return jsonify(build_ai_status(db()))
 
     @app.put("/api/ai/settings")
     def update_ai_settings():
-        """Body {"provider": "groq", "model": "...", "apiKey": "..."}; an empty apiKey keeps
-        the saved key and an empty model keeps the saved model.
-        Saves to backend/.env and applies at once. Only from the server's own machine,
-        so teammates on the LAN cannot replace the host's key."""
-        if not is_local_request():
-            return (
-                jsonify(error="AI settings can only be changed on the computer that runs the server.",
-                        code="local_only"),
-                403,
+        """Body {"provider": "groq", "model": "...", "apiKey": "...", "saveAsDefault": bool}.
+        In local mode, saves to backend/.env (127.0.0.1 only).
+        In cloud mode, stores in Turso under personal profile or shared board default."""
+        if not can_edit_ai():
+            msg = (
+                "AI settings require BOARD_PASSCODE to be enabled in cloud mode."
+                if db_mod.is_remote(app.config["DB_TARGET"])
+                else "AI settings can only be changed on the computer that runs the server."
             )
+            return jsonify(error=msg, code="local_only"), 403
+        body = request.get_json(silent=True) or {}
+        if use_cloud_ai:
+            explicit_default = body.get("saveAsDefault")
+            if explicit_default is not None and not isinstance(explicit_default, bool):
+                return jsonify(error="saveAsDefault must be true or false."), 400
+            try:
+                updates = ai_suggest.settings_updates(body.get("provider"), body.get("apiKey"), body.get("model"))
+            except SuggestionError as e:
+                return jsonify(e.to_json()), e.http_status
+            conn = db()
+            default_cfg = ai_store.load_scope(conn, ai_store.DEFAULT_SCOPE, SAVED_ENV_KEYS)
+            save_as_default = (
+                explicit_default
+                if explicit_default is not None
+                else (not ai_store.has_any_key(default_cfg) and any(k.endswith("_API_KEY") for k in updates))
+            )
+            new_pid = None
+            status_pid = None
+            if save_as_default:
+                target_scope = ai_store.DEFAULT_SCOPE
+            else:
+                existing_pid = ai_store.parse_profile_id(request.cookies.get(ai_store.PROFILE_COOKIE))
+                pid = existing_pid or ai_store.new_profile_id()
+                if not existing_pid:
+                    new_pid = pid
+                status_pid = pid
+                target_scope = ai_store.user_scope(pid)
+            try:
+                ai_store.save_scope(conn, target_scope, updates)
+            except sqlite3.Error:
+                return jsonify(error="Could not save AI settings to the cloud database.", code="save_failed"), 500
+            if any(k.endswith("_API_KEY") for k in updates):
+                if save_as_default:
+                    models_cache.clear()
+                else:
+                    for key in [k for k in models_cache if k[0] == target_scope]:
+                        models_cache.pop(key, None)
+            resp = make_response(jsonify(build_ai_status(conn, pid_override=status_pid)))
+            if new_pid is not None:
+                resp.set_cookie(
+                    ai_store.PROFILE_COOKIE,
+                    new_pid,
+                    httponly=True,
+                    samesite="Lax",
+                    secure=auth._is_secure_request(),
+                    max_age=ai_store.PROFILE_MAX_AGE,
+                    path="/",
+                )
+            return resp
+
         suggester = app.config["SUGGESTER"]
         if not hasattr(suggester, "apply_settings"):
             return jsonify(error="AI settings are not available.", code="unavailable"), 503
-        body = request.get_json(silent=True) or {}
         try:
             updates = ai_suggest.settings_updates(body.get("provider"), body.get("apiKey"), body.get("model"))
         except SuggestionError as e:
@@ -1226,6 +1324,22 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         status["canEdit"] = True
         return jsonify(status)
 
+    @app.delete("/api/ai/settings")
+    def reset_ai_settings():
+        """Clear this browser's personal cloud AI overrides so it falls back to the board default."""
+        if not can_edit_ai():
+            return jsonify(error="AI settings cannot be changed here.", code="local_only"), 403
+        if not use_cloud_ai:
+            return jsonify(error="Personal AI settings are only available in cloud mode.", code="cloud_only"), 400
+        conn = db()
+        pid = ai_store.parse_profile_id(request.cookies.get(ai_store.PROFILE_COOKIE))
+        if pid:
+            target_scope = ai_store.user_scope(pid)
+            ai_store.clear_scope(conn, target_scope)
+            for key in [k for k in models_cache if k[0] == target_scope]:
+                models_cache.pop(key, None)
+        return jsonify(build_ai_status(conn))
+
     # Model lists change slowly; keep each one for a few minutes so opening the
     # dialog does not spend the free tier's request quota.
     models_cache = {}
@@ -1233,25 +1347,27 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     @app.get("/api/ai/models")
     def ai_models():
         """?provider=groq -> {"models": [{"id", "name"}]}: free chat models the saved key
-        may use, from the provider's own list. Same machine only, like the settings."""
-        if not is_local_request():
-            return (
-                jsonify(error="AI settings can only be changed on the computer that runs the server.",
-                        code="local_only"),
-                403,
+        may use, from the provider's own list."""
+        if not can_edit_ai():
+            msg = (
+                "AI settings require BOARD_PASSCODE to be enabled in cloud mode."
+                if db_mod.is_remote(app.config["DB_TARGET"])
+                else "AI settings can only be changed on the computer that runs the server."
             )
-        suggester = app.config["SUGGESTER"]
-        if not hasattr(suggester, "models"):
+            return jsonify(error=msg, code="local_only"), 403
+        req_suggester, _, user_cfg, pid = request_ai_context(db())
+        if not hasattr(req_suggester, "models"):
             return jsonify(error="AI settings are not available.", code="unavailable"), 503
         provider_key = (request.args.get("provider") or "").strip().lower()
-        cached = models_cache.get(provider_key)
+        cache_key = (cache_scope_for(user_cfg, pid), provider_key)
+        cached = models_cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < MODELS_CACHE_SECONDS:
             return jsonify(models=cached[1])
         try:
-            models = suggester.models(provider_key)
+            models = req_suggester.models(provider_key)
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
-        models_cache[provider_key] = (time.monotonic(), models)
+        models_cache[cache_key] = (time.monotonic(), models)
         return jsonify(models=models)
 
     @app.post("/api/suggestions")
@@ -1267,26 +1383,28 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
                 jsonify(error=f"The description is too long (max {ai_suggest.MAX_INPUT} characters).", code="too_long"),
                 400,
             )
+        conn = db()
         board_tasks = [
             dict(r)
-            for r in db().execute(
+            for r in conn.execute(
                 """SELECT t.id, t.title, t.status, m.name AS assignee
                    FROM tasks t LEFT JOIN members m ON m.id = t.assignee_id
                    ORDER BY t.position, t.id"""
             )
         ]
-        members = [r["name"] for r in db().execute("SELECT name FROM members ORDER BY position, id")]
+        members = [r["name"] for r in conn.execute("SELECT name FROM members ORDER BY position, id")]
+        req_suggester, *_ = request_ai_context(conn)
         try:
             hardware = gpu.hardware_summary(db(), app.config["GPU_MONITOR"])
-            result = app.config["SUGGESTER"].suggest(description, board_tasks, members, hardware=hardware)
+            result = req_suggester.suggest(description, board_tasks, members, hardware=hardware)
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
         tasks = result["tasks"]
         titles_by_id = {t["id"]: t["title"] for t in board_tasks}
         # No tasks + "reply": the message was not work to plan (e.g. "how are you").
         return jsonify(
-            provider=app.config["SUGGESTER"].provider_name,
-            model=app.config["SUGGESTER"].model,
+            provider=req_suggester.provider_name,
+            model=req_suggester.model,
             tasks=suggestion_preview(tasks, titles_by_id),
             issues=ai_suggest.validate_batch(tasks, titles_by_id),
             reply=result.get("reply"),
@@ -1375,11 +1493,20 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
 
     # Tasks created before AI estimates existed (or while the key was missing) get
     # theirs filled in automatically, one by one in the background.
-    if estimate_backlog and can_estimate():
-        app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_estimate_backlog(app.config["DB_PATH"], app.config["SUGGESTER"], pause=backlog_pause,
-                                         monitor=gpu_monitor)
-        )
+    if estimate_backlog:
+        backlog_suggester = app.config["SUGGESTER"]
+        if use_cloud_ai:
+            conn = connect(app.config["DB_TARGET"])
+            try:
+                default_cfg = ai_store.load_scope(conn, ai_store.DEFAULT_SCOPE, SAVED_ENV_KEYS)
+            finally:
+                conn.close()
+            backlog_suggester = AiSuggester(environ=default_cfg)
+        if can_estimate(backlog_suggester):
+            app.config["GPU_ESTIMATE_RUNNER"](
+                lambda: run_estimate_backlog(app.config["DB_TARGET"], backlog_suggester, pause=backlog_pause,
+                                             monitor=gpu_monitor)
+            )
 
     return app
 

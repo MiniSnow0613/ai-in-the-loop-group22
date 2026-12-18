@@ -11,19 +11,26 @@ export class ApiError extends Error {
 async function request(url, options) {
   let res;
   try {
-    res = await fetch(url, options);
+    res = await fetch(url, { credentials: "same-origin", ...options });
   } catch {
-    throw new ApiError("Could not reach the server. Is Flask still running?", { code: "offline" });
+    throw new ApiError("Server is waking up or unreachable.", { code: "offline" });
   }
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(data.error || `HTTP ${res.status}`, {
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && data === null) {
+      throw new ApiError("Server is waking up or unreachable.", { status: res.status, code: "offline" });
+    }
+    const parsed = data || {};
+    if (res.status === 401 && parsed.code === "auth_required" && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("board:auth-required"));
+    }
+    throw new ApiError(parsed.error || `HTTP ${res.status}`, {
       status: res.status,
-      code: data.code,
-      retryAfter: data.retryAfter,
+      code: parsed.code,
+      retryAfter: parsed.retryAfter,
     });
   }
-  return data;
+  return data ?? {};
 }
 
 const json = (method, body) => ({
@@ -31,6 +38,18 @@ const json = (method, body) => ({
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
+
+export function fetchAuthStatus() {
+  return request("/api/auth/status");
+}
+
+export function loginPasscode(passcode) {
+  return request("/api/auth/login", json("POST", { passcode }));
+}
+
+export function logoutPasscode() {
+  return request("/api/auth/logout", { method: "POST" });
+}
 
 export function fetchBoard() {
   return request("/api/board");
@@ -76,8 +95,15 @@ export function fetchAiStatus() {
 }
 
 /** Pick the provider and model, and optionally send a new key ("" keeps the saved one). Returns the new status. */
-export function saveAiSettings(provider, model, apiKey) {
-  return request("/api/ai/settings", json("PUT", { provider, model, apiKey }));
+export function saveAiSettings(provider, model, apiKey, saveAsDefault) {
+  const payload = { provider, model, apiKey };
+  if (typeof saveAsDefault === "boolean") payload.saveAsDefault = saveAsDefault;
+  return request("/api/ai/settings", json("PUT", payload));
+}
+
+/** Clear this browser's personal cloud AI overrides so it uses the board default. */
+export function resetAiSettings() {
+  return request("/api/ai/settings", { method: "DELETE" });
 }
 
 /** Free chat models the saved key for this provider may use: { models: [{ id, name }] }. */

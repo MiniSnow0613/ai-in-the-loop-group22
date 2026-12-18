@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createMember, createTask, deleteMember, deleteTask, fetchBoard, fetchGpuSchedule, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
-import ChatPanel, { clearSavedChat } from "./ChatPanel.jsx";
+import { createMember, createTask, deleteMember, deleteTask, fetchAuthStatus, fetchBoard, fetchGpuSchedule, logoutPasscode, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
+import ChatPanel, { PanelRightIcon, clearSavedChat } from "./ChatPanel.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
 import GpuSchedule from "./GpuSchedule.jsx";
 import ManageMembers from "./ManageMembers.jsx";
 import NewTaskForm from "./NewTaskForm.jsx";
+import PasscodeGate from "./PasscodeGate.jsx";
 import SplitHandle, { loadPanelSizes, savePanelSizes } from "./SplitHandle.jsx";
 import TaskDetail from "./TaskDetail.jsx";
 import WeekTimeline from "./WeekTimeline.jsx";
@@ -19,6 +20,13 @@ const POOL = "__pool__";
 const POLL_MS = 5000;
 const ESTIMATE_POLL_MS = 1500;
 const HIGHLIGHT_MS = 3000;
+const WAKE_HINT_MS = 2500;
+const WAKE_RETRY_MS = 3000;
+const CHAT_MIN_W = 260;
+const CHAT_COLLAPSE_THRESHOLD = 140;
+const CHAT_DEFAULT_W = 320;
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+const CHAT_SHORTCUT_LABEL = IS_MAC ? "⌘⌥B" : "Ctrl+Alt+B";
 
 // Task Pool groups, in display order. "Completed" only shows when it has cards.
 const POOL_GROUPS = [
@@ -179,6 +187,10 @@ function TaskPool({ tasks, allTasks, dragging, cardProps, onDropTask, onCreateTa
 
 export default function App() {
   const [board, setBoard] = useState(null);
+  const [authState, setAuthState] = useState("checking"); // "checking" | "locked" | "unlocked"
+  const [authRequired, setAuthRequired] = useState(false);
+  const [waking, setWaking] = useState(false);
+  const [startupNonce, setStartupNonce] = useState(0);
   // `error`: the last action failed (stays until the next successful action or
   // until dismissed). `loadError`: the board could not be fetched; polling
   // clears only this one, so an action's error is not wiped 5 seconds later.
@@ -201,26 +213,98 @@ export default function App() {
   const [notice, setNotice] = useState(null);
   const [panelSizes, setPanelSizes] = useState(() => loadPanelSizes());
   const [resizingAxis, setResizingAxis] = useState(null); // "x" | "y" | null
+  const [chatDragPreview, setChatDragPreview] = useState(null); // null | "warn" | "collapsed" | "reopen"
   const layoutRef = useRef(null);
   const workSplitRef = useRef(null);
+  const toggleChatRef = useRef(null);
 
   const load = useCallback(async () => {
     try {
       setBoard(await fetchBoard());
       setLoadError("");
     } catch (err) {
-      setLoadError(`Could not load the board: ${err.message}`);
+      if (err.code === "auth_required") return;
+      setLoadError(
+        err.code === "offline"
+          ? "Server is waking up or temporarily unreachable. Retrying…"
+          : `Could not load the board: ${err.message}`,
+      );
     }
   }, []);
 
   useEffect(() => {
-    load();
+    const onAuthRequired = () => {
+      setAuthRequired(true);
+      setAuthState("locked");
+      setBoard(null);
+      setSelected(null);
+      setLoadError("");
+    };
+    window.addEventListener("board:auth-required", onAuthRequired);
+    return () => window.removeEventListener("board:auth-required", onAuthRequired);
+  }, []);
+
+  useEffect(() => {
+    if (authState !== "checking") return undefined;
+    let cancelled = false;
+    let retryTimer = null;
+    const hintTimer = setTimeout(() => {
+      if (!cancelled) setWaking(true);
+    }, WAKE_HINT_MS);
+
+    const probe = async () => {
+      try {
+        const status = await fetchAuthStatus();
+        if (cancelled) return;
+        setAuthRequired(Boolean(status.required));
+        if (status.required && !status.authenticated) {
+          setWaking(false);
+          setLoadError("");
+          setAuthState("locked");
+          return;
+        }
+        const initialBoard = await fetchBoard();
+        if (cancelled) return;
+        setBoard(initialBoard);
+        setLoadError("");
+        setWaking(false);
+        setAuthState("unlocked");
+      } catch (err) {
+        if (cancelled) return;
+        if (err.code === "auth_required") {
+          setAuthRequired(true);
+          setWaking(false);
+          setLoadError("");
+          setAuthState("locked");
+          return;
+        }
+        if (err.code === "offline") {
+          setWaking(true);
+          setLoadError("");
+          retryTimer = setTimeout(probe, WAKE_RETRY_MS);
+          return;
+        }
+        setWaking(false);
+        setLoadError(`Could not load the board: ${err.message}`);
+      }
+    };
+
+    probe();
+    return () => {
+      cancelled = true;
+      clearTimeout(hintTimer);
+      clearTimeout(retryTimer);
+    };
+  }, [authState, startupNonce]);
+
+  useEffect(() => {
+    if (authState !== "unlocked") return undefined;
     // Light polling so another browser's changes show up even without a refresh.
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") load();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [authState, load]);
 
   // GPUs and bookings for the Timeline's free GPU time, read again with every
   // board update. Only a hint: when it can't be loaded, the colours are left out.
@@ -420,9 +504,78 @@ export default function App() {
     locateTask(taskId);
   };
 
-  if (!board) {
+  const handleLock = async () => {
+    try {
+      await logoutPasscode();
+    } catch {
+      // Lock locally even if the logout request fails.
+    }
+    setBoard(null);
+    setSelected(null);
+    setAuthState("locked");
+  };
+
+  useEffect(() => {
+    if (!board) return undefined;
+    const onKeyDown = (e) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.code === "KeyB" && e.altKey && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+        e.preventDefault();
+        toggleChatRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [Boolean(board)]);
+
+  if (authState === "locked") {
     return (
-      <main className="loading">{loadError ? <p className="error">{loadError}</p> : <p>Loading…</p>}</main>
+      <PasscodeGate
+        onUnlocked={() => {
+          setWaking(false);
+          setLoadError("");
+          setAuthState("checking");
+          setStartupNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  if (!board) {
+    if (waking) {
+      return (
+        <main className="passcode-gate">
+          <section className="waking-card" role="status" aria-live="polite">
+            <span className="waking-spinner" aria-hidden="true" />
+            <h1>Waking up the server…</h1>
+            <p className="passcode-subtitle">
+              Free cloud hosting spins down after 15 minutes of inactivity and usually wakes in 30–50 seconds.
+              This page will open automatically once it is ready.
+            </p>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setStartupNonce((n) => n + 1)}
+            >
+              Retry now
+            </button>
+          </section>
+        </main>
+      );
+    }
+    return (
+      <main className="loading">
+        {loadError ? (
+          <div className="waking-card">
+            <p className="error">{loadError}</p>
+            <button type="button" className="btn" onClick={() => setStartupNonce((n) => n + 1)}>
+              Retry
+            </button>
+          </div>
+        ) : (
+          <p>Loading…</p>
+        )}
+      </main>
     );
   }
 
@@ -444,8 +597,8 @@ export default function App() {
 
   const clampChatWidth = (w) => {
     const total = layoutRef.current?.clientWidth || window.innerWidth;
-    const max = Math.max(260, total - 340);
-    return Math.round(Math.min(max, Math.max(260, w)));
+    const max = Math.max(CHAT_MIN_W, total - 340);
+    return Math.round(Math.min(max, Math.max(CHAT_MIN_W, w)));
   };
 
   const clampPoolHeight = (h) => {
@@ -465,7 +618,7 @@ export default function App() {
 
   const currentChatWidth = () => {
     const chatEl = layoutRef.current?.querySelector(".chat");
-    return chatEl ? chatEl.getBoundingClientRect().width : panelSizes.chatWidth ?? 320;
+    return chatEl ? chatEl.getBoundingClientRect().width : panelSizes.chatWidth ?? CHAT_DEFAULT_W;
   };
 
   const currentPoolHeight = () => {
@@ -473,11 +626,32 @@ export default function App() {
     return poolEl ? poolEl.getBoundingClientRect().height : panelSizes.poolHeight ?? 190;
   };
 
+  const chatCollapsed = Boolean(panelSizes.chatCollapsed);
+  const effectiveChatCollapsed =
+    chatDragPreview === "collapsed" ? true : chatDragPreview === "reopen" ? false : chatCollapsed;
+
+  const toggleChatPanel = () => {
+    setChatDragPreview(null);
+    if (chatCollapsed) {
+      commitPanelSizes({ chatCollapsed: false });
+    } else {
+      commitPanelSizes({ chatWidth: clampChatWidth(currentChatWidth()), chatCollapsed: true });
+    }
+  };
+  toggleChatRef.current = toggleChatPanel;
+
   return (
     <div
       ref={layoutRef}
-      className={`layout ${resizingAxis ? `is-resizing-${resizingAxis}` : ""}`}
-      style={panelSizes.chatWidth != null ? { "--chat-w": `${panelSizes.chatWidth}px` } : undefined}
+      className={[
+        "layout",
+        resizingAxis ? `is-resizing-${resizingAxis}` : "",
+        effectiveChatCollapsed ? "is-chat-collapsed" : "",
+        chatDragPreview === "warn" ? "is-chat-collapse-warn" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      style={!effectiveChatCollapsed && panelSizes.chatWidth != null ? { "--chat-w": `${panelSizes.chatWidth}px` } : undefined}
     >
       <main className="work">
         <header className="topbar">
@@ -528,6 +702,25 @@ export default function App() {
               </button>
             </div>
           )}
+          <div className="topbar-actions">
+            {effectiveChatCollapsed && (
+              <button
+                type="button"
+                className="btn topbar-chat-toggle"
+                aria-expanded={false}
+                title={`Toggle side panel (${CHAT_SHORTCUT_LABEL})`}
+                onClick={toggleChatPanel}
+              >
+                <PanelRightIcon open={false} />
+                <span>AI Assistant</span>
+              </button>
+            )}
+            {authRequired && (
+              <button type="button" className="btn topbar-lock-btn" onClick={handleLock}>
+                Lock
+              </button>
+            )}
+          </div>
         </header>
 
         {view === "tasks" ? (
@@ -609,29 +802,90 @@ export default function App() {
 
       <SplitHandle
         orientation="vertical"
-        label="Resize Board and AI Assistant"
+        collapsed={effectiveChatCollapsed}
+        label={effectiveChatCollapsed ? "Drag left to open AI Assistant" : "Resize Board and AI Assistant"}
+        title={
+          effectiveChatCollapsed
+            ? `Drag left or double-click to open AI Assistant (${CHAT_SHORTCUT_LABEL})`
+            : `Resize Board and AI Assistant (drag right to collapse, double-click to reset)`
+        }
         onDragStart={() => {
           setResizingAxis("x");
-          const start = currentChatWidth();
-          layoutRef.current?.style.setProperty("--chat-w", `${Math.round(start)}px`);
-          return start;
+          setChatDragPreview(null);
+          if (chatCollapsed) {
+            const restoreW = panelSizes.chatWidth ?? CHAT_DEFAULT_W;
+            return { startedCollapsed: true, startW: 0, restoreW, collapsed: true, width: restoreW, moved: false };
+          }
+          const startW = currentChatWidth();
+          layoutRef.current?.style.setProperty("--chat-w", `${Math.round(startW)}px`);
+          return { startedCollapsed: false, startW, restoreW: startW, collapsed: false, width: startW, moved: false };
         }}
-        onDragMove={(startW, deltaX) => {
-          const next = clampChatWidth(startW - deltaX);
+        onDragMove={(state, deltaX) => {
+          if (state.startedCollapsed) {
+            const raw = -deltaX;
+            if (raw >= CHAT_COLLAPSE_THRESHOLD) {
+              const next = clampChatWidth(Math.max(CHAT_MIN_W, raw));
+              layoutRef.current?.style.setProperty("--chat-w", `${next}px`);
+              setChatDragPreview("reopen");
+              return { ...state, collapsed: false, width: next, moved: true };
+            }
+            setChatDragPreview(null);
+            return { ...state, collapsed: true, width: state.restoreW, moved: true };
+          }
+          const raw = state.startW - deltaX;
+          if (raw < CHAT_COLLAPSE_THRESHOLD) {
+            setChatDragPreview("collapsed");
+            return { ...state, collapsed: true, width: state.restoreW, moved: true };
+          }
+          if (raw < CHAT_MIN_W) {
+            layoutRef.current?.style.setProperty("--chat-w", `${CHAT_MIN_W}px`);
+            setChatDragPreview("warn");
+            return { ...state, collapsed: false, width: CHAT_MIN_W, moved: true };
+          }
+          const next = clampChatWidth(raw);
           layoutRef.current?.style.setProperty("--chat-w", `${next}px`);
-          return next;
+          setChatDragPreview(null);
+          return { ...state, collapsed: false, width: next, moved: true };
         }}
-        onDragEnd={(finalW) => {
+        onDragEnd={(result) => {
           setResizingAxis(null);
-          commitPanelSizes({ chatWidth: clampChatWidth(finalW) });
+          setChatDragPreview(null);
+          if (!result || !result.moved) {
+            if (panelSizes.chatWidth != null && !chatCollapsed) {
+              layoutRef.current?.style.setProperty("--chat-w", `${panelSizes.chatWidth}px`);
+            } else {
+              layoutRef.current?.style.removeProperty("--chat-w");
+            }
+            return;
+          }
+          if (result.collapsed) {
+            layoutRef.current?.style.removeProperty("--chat-w");
+            commitPanelSizes({ chatWidth: clampChatWidth(result.restoreW), chatCollapsed: true });
+          } else {
+            const finalW = clampChatWidth(result.width);
+            layoutRef.current?.style.setProperty("--chat-w", `${finalW}px`);
+            commitPanelSizes({ chatWidth: finalW, chatCollapsed: false });
+          }
         }}
         onStep={(deltaX) => {
-          const next = clampChatWidth(currentChatWidth() - deltaX);
-          commitPanelSizes({ chatWidth: next });
+          if (chatCollapsed) {
+            if (deltaX < 0) commitPanelSizes({ chatCollapsed: false });
+            return;
+          }
+          const raw = currentChatWidth() - deltaX;
+          if (raw < CHAT_COLLAPSE_THRESHOLD) {
+            commitPanelSizes({ chatWidth: clampChatWidth(currentChatWidth()), chatCollapsed: true });
+          } else {
+            commitPanelSizes({ chatWidth: clampChatWidth(raw), chatCollapsed: false });
+          }
         }}
         onReset={() => {
-          layoutRef.current?.style.removeProperty("--chat-w");
-          commitPanelSizes({ chatWidth: null });
+          if (chatCollapsed) {
+            commitPanelSizes({ chatCollapsed: false });
+          } else {
+            layoutRef.current?.style.removeProperty("--chat-w");
+            commitPanelSizes({ chatWidth: null, chatCollapsed: false });
+          }
         }}
       />
 
@@ -643,6 +897,8 @@ export default function App() {
       >
         <ChatPanel
           boardTasks={board.tasks}
+          onToggleCollapse={toggleChatPanel}
+          shortcutLabel={CHAT_SHORTCUT_LABEL}
           onTasksAdded={(newBoard, createdIds) => {
             setBoard(newBoard);
             setError("");

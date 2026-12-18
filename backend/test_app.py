@@ -252,7 +252,8 @@ def test_english_waiting_text_and_errors(demo):
     assert patch(demo, "demo-dataset-1", assigneeId="nobody").get_json()["error"] == "Unknown member."
 
 
-def test_demo_seed_layout_and_reset(tmp_path):
+def test_demo_seed_layout_and_reset(tmp_path, monkeypatch):
+    monkeypatch.setattr(seed_demo, "now_iso", lambda: "2026-12-14T00:00:00+00:00")
     db = tmp_path / "demo.db"
     seed_demo.build(db)
     client = create_app(db).test_client()
