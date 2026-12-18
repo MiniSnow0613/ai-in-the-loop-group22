@@ -2,8 +2,7 @@
 .wt {
   --wt-axis-w: 76px;
   --wt-col-min: 160px;
-  --wt-row-h: 88px;
-  /* fits a compact card: 2-line title + 1 status line */
+  /* The week fills the height it gets: days and half-hour rows are 1fr each (WeekTimeline.jsx). */
   position: relative;
   display: flex;
   flex-direction: column;
@@ -81,13 +80,16 @@
 }
 
 .wt-scroll {
-  overflow: auto;
+  /* No vertical scrolling: the week always fits. Many members scroll sideways. */
+  overflow-x: auto;
+  overflow-y: hidden;
   flex: 1;
+  min-height: 0;
 }
 
 .wt-grid {
   display: grid;
-  grid-template-rows: auto repeat(7, var(--wt-row-h));
+  height: 100%;
   min-width: min-content;
 }
 
@@ -193,11 +195,16 @@
 }
 
 .wt-date {
+  position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
+  padding-top: 4px;
+  min-height: 0;
+  overflow: hidden;
   font-size: 0.78rem;
+  line-height: 1.2;
   color: var(--muted);
   background: var(--panel-primary-axis);
   border-bottom: 1px solid var(--line);
@@ -217,10 +224,20 @@
   color: var(--accent);
 }
 
-/* Each member column is its own grid: 7 day rows x N lanes for overlaps. */
+/* Hour labels on the day axis. */
+.wt-hour {
+  position: absolute;
+  right: 11px;
+  transform: translateY(-50%);
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+/* Each member column is its own grid: half-hour rows (set in WeekTimeline.jsx) x N lanes for overlaps. */
 .wt-column {
   display: grid;
-  grid-template-rows: repeat(7, var(--wt-row-h));
   column-gap: 4px;
   padding: 0 5px;
   border-left: 1px solid var(--line);
@@ -229,25 +246,145 @@
 .wt-cell {
   border-bottom: 1px solid var(--line);
   margin: 0 -5px;
+  /* a faint line every 6 hours, matching the axis labels */
+  background-image: linear-gradient(to bottom, transparent calc(100% - 1px), var(--line-faint, rgba(120, 110, 95, 0.12)) calc(100% - 1px));
+  background-size: 100% 25%;
   transition: background-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .wt-cell.today {
-  background: var(--accent-soft);
+  background-color: var(--accent-soft);
 }
 
 .wt.is-dragging .wt-cell {
-  background: var(--accent-drop);
+  background-color: var(--accent-drop);
 }
 
 .wt.is-dragging .wt-cell.today {
-  background: var(--accent-soft);
+  background-color: var(--accent-soft);
 }
 
-.wt-cell.over,
 .wt.is-dragging .wt-cell.over {
+  background-color: var(--accent-drop);
+}
+
+/* Where a dragged card would land (snapped to the hour). */
+.wt-drop-preview {
+  z-index: 2;
+  pointer-events: none;
+  margin: 0 -2px;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
   background: var(--accent-over);
-  box-shadow: inset 0 0 0 2px var(--accent);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wt-drop-preview.gpu-ok {
+  border-color: var(--state-done);
+  color: var(--state-done);
+  background: rgba(39, 115, 73, 0.2);
+}
+
+.wt-drop-preview.gpu-bad {
+  border-color: var(--dot-done);
+  color: var(--danger-text);
+  background: rgba(186, 52, 55, 0.16);
+}
+
+.wt-drop-gpu {
+  display: block;
+}
+
+/* Free GPU time (gpuAvailability.js): a strip on the day axis, and across the
+   columns while a GPU task is dragged or resized. Full time is also hatched, so
+   it doesn't depend on colour alone. */
+.wt-gpu-axis {
+  position: relative;
+  justify-self: end;
+  width: 7px;
+}
+
+.wt-gpu-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.wt-gpu-band.free,
+.wt-gpu-legend i.free {
+  background: #6db58a;
+}
+
+.wt-gpu-band.partial,
+.wt-gpu-legend i.partial {
+  background: #bfe0cb;
+}
+
+.wt-gpu-band.busy,
+.wt-gpu-legend i.busy {
+  background: repeating-linear-gradient(135deg, #d98b86 0 3px, #f3d3cf 3px 6px);
+}
+
+/* Time before now: nothing can be planned to start here. */
+.wt-past {
+  z-index: 0;
+  pointer-events: none;
+  margin: 0 -5px;
+  background: repeating-linear-gradient(135deg, rgba(120, 110, 95, 0.1) 0 6px, rgba(120, 110, 95, 0.04) 6px 12px);
+}
+
+.wt-gpu-wash {
+  z-index: 0;
+  pointer-events: none;
+  margin: 0 -5px;
+}
+
+.wt-gpu-wash.free {
+  background: rgba(39, 115, 73, 0.24);
+}
+
+.wt-gpu-wash.partial {
+  background: rgba(39, 115, 73, 0.1);
+}
+
+.wt-gpu-wash.busy {
+  background: repeating-linear-gradient(135deg, rgba(186, 52, 55, 0.2) 0 5px, rgba(186, 52, 55, 0.07) 5px 10px);
+}
+
+.wt-gpu-legend {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.wt-gpu-legend i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+
+.wt-gpu-legend i:not(:first-child) {
+  margin-left: 6px;
+}
+
+/* The current time. */
+.wt-now {
+  z-index: 2;
+  pointer-events: none;
+  align-self: start;
+  height: 2px;
+  margin: -1px -5px 0;
+  background: var(--danger-text, #b3261e);
+  opacity: 0.7;
 }
 
 /* Cards. Root cause of the old clipping: a fixed 76px day row held a title,
@@ -259,7 +396,7 @@
 .wt-card {
   position: relative;
   z-index: 1;
-  margin: 4px 0;
+  margin: 1px 0;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -413,7 +550,17 @@
   padding: 1px 8px;
 }
 
-/* Compact (one visible day): title + one status line. */
+/* Short cards clamp the title to one line. */
+.wt-card.tiny .wt-card-title {
+  -webkit-line-clamp: 1;
+}
+
+.wt-card.tiny {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+/* Compact (a short card): title + one status line. */
 .wt-compact-line {
   display: flex;
   align-items: center;
@@ -521,6 +668,13 @@
   border: 1px solid var(--warn-border);
   border-radius: var(--radius);
   padding: 5px 11px;
+}
+
+/* Saved, with something the user should know (e.g. GPU bookings moved along). */
+.schedule-notice.info {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 .schedule-notice ul {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { parseDateStr, toDateStr } from "./dates.js";
 import {
   createBooking,
   createGpu,
@@ -6,26 +7,40 @@ import {
   deleteGpu,
   detectGpus,
   fetchGpuSchedule,
+  fetchLocalGpus,
   updateBooking,
   updateGpu,
 } from "./api.js";
+import {
+  formatMb,
+  liveByBoardGpu,
+  liveDetail,
+  liveLabel,
+  liveState,
+  liveSummary,
+  missingFromBoard,
+  shortModel,
+} from "./localGpu.js";
 import {
   ACTIVE_BOOKING,
   addMinutes,
   bookingKind,
   bookingMinutesFor,
   bookingTitle,
+  earliestEnd,
   earliestSlot,
+  earliestStart,
   findConflicts,
   formatHours,
   formatRange,
   isAiEstimate,
   KIND_LABEL,
-  nextHalfHour,
   parseTime,
+  pastProblem,
   remainingHours,
   sameDay,
   startOfDay,
+  suggestSlot,
   toTimeString,
 } from "./gpuState.js";
 
@@ -121,7 +136,29 @@ function Block({ item, day, kind, label, title, selected, dragging, conflict, on
   );
 }
 
-function GpuRow({ gpu, day, blocks, now, busy, onPickTime, onRenameGpu, renderBlock }) {
+/**
+ * Live use of a GPU on the server machine, as a strip along the bottom of today's
+ * row: from the first time the server saw it busy until now. Red when no booking
+ * covers it (someone is using the GPU without booking).
+ */
+function LiveStrip({ live, day, now }) {
+  if (!live?.busy || !sameDay(day, now)) return null;
+  const nowMin = minutesFrom(day, toTimeString(now));
+  const since = live.busySince ? Math.max(0, minutesFrom(day, live.busySince)) : nowMin;
+  // At least a sliver, so a job seen for the first time is still visible.
+  const left = Math.min(since, nowMin - 10);
+  const state = liveState(live);
+  return (
+    <span
+      className={`gpu-live ${state}`}
+      style={{ left: pct(Math.max(0, left)), width: pct(Math.max(10, nowMin - Math.max(0, left))) }}
+      title={liveDetail(live)}
+      aria-hidden="true"
+    />
+  );
+}
+
+function GpuRow({ gpu, day, blocks, now, busy, live, onPickTime, onRenameGpu, renderBlock }) {
   const trackRef = useRef(null);
   const inputRef = useRef(null);
   const cancelledRef = useRef(false);
@@ -130,6 +167,7 @@ function GpuRow({ gpu, day, blocks, now, busy, onPickTime, onRenameGpu, renderBl
   const [host, short] = gpu.name.includes(" / ")
     ? [gpu.name.slice(0, gpu.name.lastIndexOf(" / ")), gpu.name.split(" / ").pop()]
     : [null, gpu.name];
+  const pastMin = Math.min(DAY_MIN, Math.max(0, minutesFrom(day, toTimeString(now))));
 
   useEffect(() => {
     if (editing) inputRef.current?.select();
@@ -182,11 +220,17 @@ function GpuRow({ gpu, day, blocks, now, busy, onPickTime, onRenameGpu, renderBl
           >
             <strong>{short}</strong>
             <span className="muted">
-              {[host, gpu.memoryGb ? `${gpu.memoryGb} GB` : null, gpu.active ? null : "Deactivated"]
+              {[host, shortModel(gpu.model), gpu.memoryGb ? `${gpu.memoryGb} GB` : null, gpu.active ? null : "Deactivated"]
                 .filter(Boolean)
                 .join(" · ") || " "}
             </span>
           </button>
+        )}
+        {live && (
+          <span className={`gpu-live-status ${liveState(live)}`} title={liveDetail(live)}>
+            <span className="gpu-live-dot" aria-hidden="true" />
+            {liveLabel(live)}
+          </span>
         )}
       </div>
       <div
@@ -202,7 +246,12 @@ function GpuRow({ gpu, day, blocks, now, busy, onPickTime, onRenameGpu, renderBl
           onPickTime(gpu.id, addMinutes(day, hour * 60));
         }}
       >
+        {pastMin > 0 && (
+          // Time that has passed: shaded, and clicks on it book nothing.
+          <span className="gpu-past" style={{ width: pct(pastMin) }} title="This time has passed. Bookings start from now on." />
+        )}
         {blocks.map(renderBlock)}
+        <LiveStrip live={live} day={day} now={now} />
         {sameDay(day, now) && (
           <span className="gpu-now" style={{ left: pct(minutesFrom(day, toTimeString(now))) }} aria-hidden="true" />
         )}
@@ -242,10 +291,12 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
   const task = tasks.find((t) => t.id === form.taskId);
   const validTimes = form.startAt && form.endAt && form.startAt < form.endAt;
   const conflicts = validTimes ? findConflicts(schedule.bookings, form.gpuId, form.startAt, form.endAt) : [];
+  const past = validTimes ? pastProblem(form.startAt, form.endAt) : null;
   const minutes = validTimes ? (parseTime(form.endAt) - parseTime(form.startAt)) / 60000 : DEFAULT_MINUTES;
+  const from = validTimes && parseTime(form.startAt) > earliestStart() ? parseTime(form.startAt) : earliestStart();
   const alt =
-    conflicts.length > 0
-      ? earliestSlot(schedule.bookings, activeGpus.map((g) => g.id), form.gpuId, parseTime(form.startAt), minutes)
+    conflicts.length > 0 || past
+      ? earliestSlot(schedule.bookings, activeGpus.map((g) => g.id), form.gpuId, from, minutes)
       : null;
   const altGpu = alt && schedule.gpus.find((g) => g.id === alt.gpuId);
   const set = (changes) => setForm({ ...form, ...changes });
@@ -305,6 +356,7 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
           id="gpu-form-start"
           type="datetime-local"
           step={1800}
+          min={toTimeString(earliestStart())}
           value={form.startAt}
           onChange={(e) => {
             // Keep the duration when the start moves.
@@ -326,6 +378,8 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
       {form.taskId !== OTHER && <TaskProgress task={task} startAt={form.startAt} endAt={form.endAt} />}
       {!validTimes ? (
         <p className="gpu-check bad">End time must be after start time.</p>
+      ) : past ? (
+        <p className="gpu-check bad">{past}</p>
       ) : conflicts.length > 0 ? (
         <p className="gpu-check bad">
           Overlaps {conflicts.map((c) => `${bookingTitle(c)} (${formatRange(c.startAt, c.endAt)})`).join(", ")}.
@@ -341,7 +395,7 @@ function BookingForm({ form, setForm, schedule, tasks, onSubmit, onCancel, busy,
       {error && <p className="msg-error-inline" role="alert">{error}</p>}
 
       <div className="gpu-actions">
-        <button type="submit" className="btn primary" disabled={busy}>
+        <button type="submit" className="btn primary" disabled={busy || Boolean(past)}>
           Book
         </button>
         {alt && (
@@ -372,6 +426,10 @@ function BookingDetail({ booking, schedule, task, onAction, onSave, onShowTask, 
   }, [booking.id, booking.gpuId, booking.startAt, booking.endAt]);
 
   const changed = gpuId !== booking.gpuId || startAt !== booking.startAt || endAt !== booking.endAt;
+  // Moving it (new start or GPU) must start from now on; a new end must be later than now.
+  const past = changed
+    ? pastProblem(startAt, endAt, { startChanged: gpuId !== booking.gpuId || startAt !== booking.startAt })
+    : null;
   const activeGpus = schedule.gpus.filter((g) => g.active || g.id === booking.gpuId);
 
   return (
@@ -438,13 +496,14 @@ function BookingDetail({ booking, schedule, task, onAction, onSave, onShowTask, 
       {kind === "blocked" && (
         <p className="msg-warning">Job can start once all prerequisites are done.</p>
       )}
+      {past && <p className="gpu-check bad">{past}</p>}
       {error && <p className="msg-error-inline" role="alert">{error}</p>}
       <div className="gpu-actions">
         {changed && (
           <button
             type="button"
             className="btn primary"
-            disabled={busy}
+            disabled={busy || Boolean(past)}
             onClick={() => {
               const changes = {};
               if (gpuId !== booking.gpuId) changes.gpuId = gpuId;
@@ -662,16 +721,20 @@ function ManageGpus({ schedule, onApply, onClose }) {
               className="btn"
               disabled={busy}
               onClick={() =>
-                run(detectGpus, (resp) =>
-                  resp.added.length > 0
-                    ? `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}, added ${resp.added.join(", ")}.`
-                    : `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}. All are already in the list.`,
-                )
+                run(detectGpus, (resp) => {
+                  const found = `Found ${resp.found} GPU${resp.found === 1 ? "" : "s"}`;
+                  const updated = resp.updated?.length ? ` Updated model and memory of ${resp.updated.join(", ")}.` : "";
+                  return resp.added.length > 0
+                    ? `${found}, added ${resp.added.join(", ")}.${updated}`
+                    : `${found}. All are already in the list.${updated}`;
+                })
               }
             >
               Detect GPUs on this machine
             </button>
-            <span className="muted">Runs nvidia-smi on the server host.</span>
+            <span className="muted">
+              Runs nvidia-smi on the server host. The model and memory also tell the AI how long training takes.
+            </span>
           </div>
         )}
         {notice && <p className="msg info">{notice}</p>}
@@ -686,10 +749,16 @@ function ManageGpus({ schedule, onApply, onClose }) {
  * to another time or GPU and stretched at either edge; the booking form's draft
  * block works the same way and is only saved by "Book".
  */
-export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
+/**
+ * `day` ("YYYY-MM-DD") and `onDayChange` share the shown day with the Timeline;
+ * without them the schedule keeps its own day (today at first).
+ */
+export default function GpuSchedule({ board, focus, onBoard, onShowTask, day: dayProp, onDayChange }) {
   const [schedule, setSchedule] = useState(null);
   const [loadError, setLoadError] = useState("");
-  const [day, setDay] = useState(() => startOfDay(new Date()));
+  const [ownDay, setOwnDay] = useState(() => startOfDay(new Date()));
+  const day = useMemo(() => (dayProp ? parseDateStr(dayProp) : ownDay), [dayProp, ownDay]);
+  const setDay = (d) => (onDayChange ? onDayChange(toDateStr(d)) : setOwnDay(d));
   const [now, setNow] = useState(() => new Date());
   const [selectedId, setSelectedId] = useState(null);
   const [form, setForm] = useState(null);
@@ -712,22 +781,37 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
     }
   }, []);
 
+  // Live use of the server machine's GPUs; null while unknown. Never blocks the schedule.
+  const [local, setLocal] = useState(null);
+  const loadLocal = useCallback(async () => {
+    try {
+      setLocal(await fetchLocalGpus());
+    } catch {
+      setLocal(null);
+    }
+  }, []);
+
   useEffect(() => {
     load();
+    loadLocal();
     const timer = setInterval(() => {
       // A poll in the middle of a drag would snap the block back.
-      if (document.visibilityState === "visible" && !dragRef.current) load();
+      if (document.visibilityState === "visible" && !dragRef.current) {
+        load();
+        loadLocal();
+      }
       setNow(new Date());
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, loadLocal]);
 
   const apply = useCallback(
     (resp) => {
       setSchedule(resp.schedule);
       onBoard(resp.board);
+      loadLocal(); // GPUs added or renamed change which board GPU each live GPU belongs to
     },
-    [onBoard],
+    [onBoard, loadLocal],
   );
 
   const tasksById = new Map(board.tasks.map((t) => [t.id, t]));
@@ -736,26 +820,13 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
   const openForm = useCallback(
     (taskId, gpuId, start) => {
       if (!schedule) return;
-      const ids = schedule.gpus.filter((g) => g.active).map((g) => g.id);
       const task = board.tasks.find((t) => t.id === taskId);
-      const minutes = bookingMinutesFor(task, DEFAULT_MINUTES);
       let slot;
       if (gpuId) {
+        const minutes = bookingMinutesFor(task, DEFAULT_MINUTES);
         slot = { gpuId, startAt: toTimeString(start), endAt: toTimeString(addMinutes(start, minutes)) };
       } else {
-        // Continue after the task's last planned or running booking (on its GPU if
-        // possible), so the timeline opens on that day instead of today.
-        const own = schedule.bookings
-          .filter((b) => b.taskId && b.taskId === taskId && ACTIVE_BOOKING.has(b.status))
-          .sort((a, b) => (a.endAt < b.endAt ? 1 : -1));
-        let from = nextHalfHour();
-        let preferred = ids[0];
-        if (own.length > 0) {
-          const lastEnd = parseTime(own[0].endAt);
-          if (lastEnd > from) from = lastEnd;
-          if (ids.includes(own[0].gpuId)) preferred = own[0].gpuId;
-        }
-        slot = earliestSlot(schedule.bookings, ids, preferred, from, minutes);
+        slot = suggestSlot(task, schedule, DEFAULT_MINUTES);
       }
       if (!slot) return;
       setForm({ taskId: taskId ?? "", label: "", ...slot });
@@ -794,6 +865,9 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
   const selected = schedule.bookings.find((b) => b.id === selectedId);
   const need = unbookedTasks(board.tasks);
   const isToday = sameDay(day, now);
+  const liveByGpu = liveByBoardGpu(local);
+  const missingLocal = missingFromBoard(local);
+  const unbookedLive = (local?.gpus ?? []).filter((g) => liveState(g) === "unbooked");
 
   // ---------- dragging blocks ----------
 
@@ -802,9 +876,10 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
     setActionError("");
     setNotice("");
     try {
-      apply(await updateBooking(id, changes));
+      const resp = await updateBooking(id, changes);
+      apply(resp);
       setSelectedId(id);
-      setNotice("Booking updated.");
+      setNotice(["Booking updated.", resp.taskNotice].filter(Boolean).join(" "));
       return true;
     } catch (err) {
       setSelectedId(id);
@@ -832,6 +907,9 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       origE: parseTime(item.endAt),
       dayStart: day,
       dayEnd: addMinutes(day, DAY_MIN),
+      // A block can't be dragged into the past (the server would refuse it).
+      minStart: earliestStart(),
+      minEnd: earliestEnd(),
       current: null,
     };
     dragRef.current = session;
@@ -843,7 +921,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       }
       session.moved = true;
       const delta = Math.round(dx / session.pxPerMin / SNAP_MIN) * SNAP_MIN;
-      const { origS, origE, dayStart, dayEnd } = session;
+      const { origS, origE, dayStart, dayEnd, minStart, minEnd } = session;
       let start = origS;
       let end = origE;
       let gpuId = item.gpuId;
@@ -852,6 +930,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
         // Keep a block that was fully visible inside the day it is shown on.
         if (origS >= dayStart) shift = Math.max(shift, (dayStart - origS) / 60000);
         if (origE <= dayEnd) shift = Math.min(shift, (dayEnd - origE) / 60000);
+        shift = Math.max(shift, (minStart - origS) / 60000); // not into the past
         start = addMinutes(origS, shift);
         end = addMinutes(origE, shift);
         const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.(".gpu-track");
@@ -859,10 +938,12 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       } else if (mode === "start") {
         start = addMinutes(origS, delta);
         if (origS >= dayStart && start < dayStart) start = dayStart;
+        if (start < minStart) start = minStart;
         if (start > addMinutes(origE, -SNAP_MIN)) start = addMinutes(origE, -SNAP_MIN);
       } else {
         end = addMinutes(origE, delta);
         if (origE <= dayEnd && end > dayEnd) end = dayEnd;
+        if (end < minEnd) end = minEnd;
         if (end < addMinutes(origS, SNAP_MIN)) end = addMinutes(origS, SNAP_MIN);
       }
       session.current = { id: item.id, gpuId, startAt: toTimeString(start), endAt: toTimeString(end) };
@@ -987,7 +1068,8 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
       apply(resp);
       setForm(null);
       setSelectedId(resp.bookingId);
-      setNotice(resp.warning || "Booked.");
+      // The task's planned time may have stretched to cover the booking.
+      setNotice([resp.warning || "Booked.", resp.taskNotice].filter(Boolean).join(" "));
     } catch (err) {
       setActionError(err.message);
       load();
@@ -1037,6 +1119,7 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
         <h2>GPU schedule</h2>
         <span className="hint">
           Click a slot to book. Drag blocks to move (including across GPUs) or resize edges. No overlaps per GPU.
+          A task's planned time on the Timeline follows its bookings.
         </span>
       </div>
       <div className="gpu-body">
@@ -1058,12 +1141,64 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
             </button>
           )}
           <span className="gpu-spacer" />
+          {local && (
+            <span
+              className="gpu-live-source muted"
+              title={
+                local.available
+                  ? `Read with nvidia-smi on ${local.host} every few seconds. Last check ${local.checkedAt.replace("T", " ")}.`
+                  : local.error || "Live GPU use is unavailable."
+              }
+            >
+              {local.available
+                ? `Live use: ${local.host} · ${local.gpus.length} GPU${local.gpus.length === 1 ? "" : "s"}`
+                : "Live use unavailable"}
+            </span>
+          )}
           <button type="button" className="btn" onClick={() => setManageOpen(true)}>
             Manage GPUs
           </button>
         </div>
 
-        <div className="gpu-scroll">
+        {unbookedLive.length > 0 && (
+          <p className="msg-warning" role="status">
+            In use without a booking right now:{" "}
+            {unbookedLive.map((g) => `${g.name} (${liveSummary(g)})`).join(", ")}. Book the time so others can see it.
+          </p>
+        )}
+        {missingLocal.length > 0 && (
+          <div className="gpu-local-missing">
+            <span>
+              This server has {missingLocal.length} GPU{missingLocal.length === 1 ? "" : "s"} not on the schedule:{" "}
+              {missingLocal
+                .map((g) => [g.name, shortModel(g.model), formatMb(g.memoryTotalMb)].filter(Boolean).join(" · "))
+                .join(", ")}
+              .
+            </span>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setActionError("");
+                try {
+                  const resp = await detectGpus();
+                  apply(resp);
+                  setNotice(`Added ${resp.added.join(", ") || "no new GPUs"}.`);
+                } catch (err) {
+                  setActionError(err.message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Add to schedule
+            </button>
+          </div>
+        )}
+
+        <div className="gpu-timeslots">
           <div className={`gpu-grid ${drag ? "is-dragging" : ""}`}>
             <div />
             <div className="gpu-hours" aria-hidden="true">
@@ -1081,12 +1216,17 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
                 blocks={blocks.filter((b) => b.gpuId === g.id)}
                 now={now}
                 busy={busy}
+                live={liveByGpu.get(g.id)}
                 onRenameGpu={handleRenameGpu}
                 renderBlock={renderBlock}
                 onPickTime={(gpuId, start) => {
                   if (suppressClick.current) return;
+                  // The hour that is under way starts at the next half hour; past
+                  // hours are shaded and can't be clicked (see GpuRow).
+                  const from = earliestStart();
+                  if (addMinutes(start, 60) <= from) return;
                   const keep = form?.taskId ?? need[0]?.id ?? "";
-                  openForm(keep, gpuId, start);
+                  openForm(keep, gpuId, start < from ? from : start);
                 }}
               />
             ))}
@@ -1109,6 +1249,18 @@ export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
             <span className="gpu-swatch now" aria-hidden="true" />
             Now
           </span>
+          {local?.available && (
+            <>
+              <span>
+                <span className="gpu-swatch live busy" aria-hidden="true" />
+                In use now (nvidia-smi)
+              </span>
+              <span>
+                <span className="gpu-swatch live unbooked" aria-hidden="true" />
+                In use, not booked
+              </span>
+            </>
+          )}
         </div>
 
         <div className="gpu-lower">

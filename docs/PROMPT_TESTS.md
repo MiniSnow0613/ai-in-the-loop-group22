@@ -25,6 +25,7 @@ For Q cases the script checks that the reply is exactly the expected board answe
 | Adding tasks to an existing board | C1–C2 | 1 pass, 1 partial (duplicates) |
 | GPU estimate | G1–G7 | "Needed" right in all 7; 2 hours outside the expected range (G1, G5); 1 reason in the wrong language (G6) |
 | Workload estimate | W1–W6 | 5 OK, 1 difficulty too low |
+| GPU estimate with the team's hardware (2026-12-14) | H1–H4 | Not run yet |
 
 ## Messages that are not work to plan (`SYSTEM_PROMPT`)
 
@@ -109,6 +110,22 @@ Also check by hand in the AI Assistant: send 「更新資料集，再用新版�
 
 History:
 - 2026-11-29: First run. "Needed" was right in all 7 cases. G1 (3 h) and G5 (46 h) fell outside the expected hour ranges. G6's reason came back in English although the task is in Chinese.
+
+## GPU estimate with the team's hardware (`Team GPUs` line)
+
+Added when the prompts started getting the team's GPUs (count, model, memory) from `gpu.hardware_summary()`: the active GPUs on the board, or, when none of them has a known model or memory, the GPUs `nvidia-smi` sees on the server machine. The `GPU_RULES` text now tells the model to estimate for those GPUs (slower or smaller GPUs, models that do not fit in memory, total hours over all GPUs) and to assume one modern 24 GB GPU when they are unknown (`Team GPUs: unknown`). G1–G7 now run with `Team GPUs: unknown` and should be re-run too.
+
+Each pair is the same task on a small GPU and on large GPUs. A case passes when "needed" is true and the hours fall in the range; the pair passes when the small GPU gets more hours than the large ones.
+
+| Case | Task (title · description) | Team GPUs | Expected | Observed | Date · model |
+|---|---|---|---|---|---|
+| H1 | Fine-tune a 7B language model with LoRA · 3 epochs on 50k instruction pairs. | 1 × RTX 2050 (4 GB) | needed, 24–336 h; more than H2 | Not run yet | |
+| H2 | Fine-tune a 7B language model with LoRA · 3 epochs on 50k instruction pairs. | 4 × A100 80 GB | needed, 2–96 h | Not run yet | |
+| H3 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | 1 × RTX 2050 (4 GB) | needed, 4–200 h; more than H4; reason in Chinese | Not run yet | |
+| H4 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | 4 × A100 80 GB | needed, 1–72 h; reason in Chinese | Not run yet | |
+
+History:
+- 2026-12-14: Cases added with the hardware line. Not run against the real model yet: run `run_prompt_cases.py H G` and fill in the table before changing a provider's default model.
 
 ## Workload estimate (the `work` part of `TASK_ESTIMATE_PROMPT` and of `SYSTEM_PROMPT`)
 
