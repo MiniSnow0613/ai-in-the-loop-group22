@@ -2562,3 +2562,12 @@ dialog.ai-settings { width: min(460px, calc(100vw - 24px)); }
     transform: none;
   }
 }
+/* ---------- A part of the page that crashed (ErrorBoundary.jsx) ---------- */
+.error-boundary {
+  padding: 14px;
+  overflow: auto;
+}
+
+.error-boundary .btn {
+  margin-top: 10px;
+}

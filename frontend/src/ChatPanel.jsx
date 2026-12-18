@@ -25,6 +25,53 @@ const DRAG_TYPE = "application/x-suggestion";
 const CHECK_DELAY_MS = 250;
 const NO_PROBLEMS = { issues: [], warnings: [] };
 
+// The conversation, open previews included, is kept for this browser tab so a
+// reload doesn't lose suggestions that were not added yet.
+const SAVED_CHAT_KEY = "group22.chat.v1";
+
+/** Messages saved for this tab, or [] when there are none or they can't be read. */
+function loadSavedChat() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(SAVED_CHAT_KEY) || "[]");
+    if (!Array.isArray(saved)) return [];
+    // A save that was in flight when the page closed may or may not have happened:
+    // show it as failed so the person checks the Task Pool before adding again.
+    return saved.map((m) =>
+      m?.suggestion?.state === "adding"
+        ? {
+            ...m,
+            suggestion: {
+              ...m.suggestion,
+              state: "failed",
+              error: "The page was reloaded while adding. Check the Task Pool before adding again.",
+            },
+          }
+        : m
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveChat(messages) {
+  try {
+    sessionStorage.setItem(SAVED_CHAT_KEY, JSON.stringify(messages));
+  } catch {
+    // Storage full or blocked: the chat still works, it just isn't kept.
+  }
+}
+
+/** Forget the saved conversation (used when the assistant is restarted after an error). */
+export function clearSavedChat() {
+  try {
+    sessionStorage.removeItem(SAVED_CHAT_KEY);
+  } catch {
+    // nothing saved
+  }
+}
+
+const asTextList = (value) => (Array.isArray(value) ? value.map((x) => (typeof x === "string" ? x : JSON.stringify(x))) : []);
+
 /** The preview as the server receives it (check and accept use the same body). */
 const previewBody = (tasks) =>
   tasks.map(({ id, title, description, prerequisites, gpu, work }) => ({
@@ -58,7 +105,7 @@ function useSelectionCheck(tasks, selected, active, initial) {
     const timer = setTimeout(() => {
       checkSuggestions(previewBody(tasks), selected, { signal: controller.signal })
         .then((r) => {
-          setResult({ issues: r.issues, warnings: r.warnings });
+          setResult({ issues: asTextList(r?.issues), warnings: asTextList(r?.warnings) });
           setError(null);
         })
         .catch((err) => {
@@ -197,6 +244,7 @@ function SuggestionCard({
   onRemove,
   dragProps,
 }) {
+  const { onHandleDragStart, onHandleDragEnd, ...rowDragProps } = dragProps;
   const byTempId = new Map(batch.map((t) => [t.id, t]));
   const boardById = new Map(boardTasks.map((t) => [t.id, t]));
   const unlocks = batch.filter((t) => t.prerequisites.includes(task.id));
@@ -211,7 +259,7 @@ function SuggestionCard({
     <li
       className={`suggestion ${selected ? "" : "unselected"} ${dragging ? "dragging" : ""}`}
       data-temp-id={task.id}
-      {...(actionable ? dragProps : {})}
+      {...(actionable ? rowDragProps : {})}
     >
       <div className="suggestion-head">
         {actionable && (
@@ -220,8 +268,8 @@ function SuggestionCard({
             draggable
             title="Drag to reorder"
             aria-label={`Drag to reorder ${task.title || task.id}`}
-            onDragStart={dragProps.onHandleDragStart}
-            onDragEnd={dragProps.onHandleDragEnd}
+            onDragStart={onHandleDragStart}
+            onDragEnd={onHandleDragEnd}
           >
             ⋮⋮
           </span>
@@ -502,12 +550,14 @@ export default function ChatPanel({ boardTasks = [], onTasksAdded }) {
   // From /api/ai/status: { configured, providerName, model, keyEnv, configError? },
   // or { fetchError } when the status request itself failed.
   const [status, setStatus] = useState(null);
-  const [messages, setMessages] = useState([]);
+  const [messages, setMessages] = useState(loadSavedChat);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const nextId = useRef(1);
+  const nextId = useRef(messages.reduce((n, m) => Math.max(n, Number(m.id) || 0), 0) + 1);
   const logRef = useRef(null);
+
+  useEffect(() => saveChat(messages), [messages]);
 
   useEffect(() => {
     fetchAiStatus()

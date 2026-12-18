@@ -29,8 +29,10 @@ Rules (deterministic, no AI):
   whole change is refused and nothing is saved. A task without planned time
   keeps its bookings as they are.
 
-The server machine's own GPUs are read with nvidia-smi: "Detect GPUs" adds
-them (model and memory), GET /api/gpus/local reports their live use, and
+The server machine's own GPUs are read with nvidia-smi: they are added at
+start-up (sync_local_gpus(), also "Detect GPUs"), and while they are on the
+board the schedule shows only them (shown_gpu_ids()); without local GPUs the
+board's default GPUs are shown. Model and memory come from nvidia-smi, GET /api/gpus/local reports their live use, and
 hardware_summary() tells the AI estimate prompts how many GPUs the team has
 and how much memory each has. Live use never creates or moves a booking.
 
@@ -46,7 +48,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta
 
-from flask import jsonify, request
+from flask import current_app, has_app_context, jsonify, request
 
 import schedule
 
@@ -237,23 +239,67 @@ def done_hours(conn):
     return totals
 
 
+def _app_monitor():
+    """The app's LocalGpuMonitor while serving a request, else None."""
+    return current_app.config.get("GPU_MONITOR") if has_app_context() else None
+
+
+def shown_gpu_ids(conn, monitor=None):
+    """Board GPUs this server uses, or None for all of them.
+
+    When nvidia-smi sees GPUs on this machine and they are on the board, only
+    those are shown on the GPU schedule and used by the GPU rules; the other
+    board GPUs (e.g. the default "lab-server" ones) are left out. A machine
+    without GPUs (or with detection off) keeps every board GPU.
+    """
+    monitor = monitor or _app_monitor()
+    if monitor is None:
+        return None
+    snap = monitor.snapshot()
+    names = {g["name"] for g in snap["gpus"]} if snap["available"] else set()
+    if not names:
+        return None
+    ids = {r["id"] for r in conn.execute("SELECT id, name FROM gpus") if r["name"] in names}
+    return ids or None
+
+
+def sync_local_gpus(conn, monitor):
+    """Put this machine's GPUs (as nvidia-smi sees them) on the board. Commits.
+    Returns the names added; nothing happens when no GPU is found."""
+    snap = monitor.snapshot()
+    if not snap["available"] or not snap["gpus"]:
+        return []
+    found = [
+        (g["name"], round(g["memoryTotalMb"] / 1024) or None if g["memoryTotalMb"] else None, g["model"])
+        for g in snap["gpus"]
+    ]
+    added, _ = add_found_gpus(conn, found)
+    conn.commit()
+    return added
+
+
 def schedule_resources(conn):
-    """What schedule.py's GPU rules need: active GPUs and planned or running bookings."""
+    """What schedule.py's GPU rules need: active GPUs and planned or running bookings
+    (only the GPUs of shown_gpu_ids())."""
+    shown = shown_gpu_ids(conn)
     return {
         "gpus": [
             {"id": r["id"], "memory_gb": r["memory_gb"]}
             for r in conn.execute("SELECT id, memory_gb FROM gpus WHERE active = 1 ORDER BY position, id")
+            if shown is None or r["id"] in shown
         ],
         "bookings": [
             dict(r)
             for r in conn.execute(
                 "SELECT gpu_id, task_id, start_at, end_at FROM gpu_bookings WHERE status IN ('planned', 'running')"
             )
+            if shown is None or r["gpu_id"] in shown
         ],
     }
 
 
 def build_schedule(conn):
+    shown = shown_gpu_ids(conn)
     upcoming = {
         r["gpu_id"]: r["n"]
         for r in conn.execute(
@@ -270,10 +316,13 @@ def build_schedule(conn):
             "upcomingCount": upcoming.get(r["id"], 0),
         }
         for r in conn.execute("SELECT * FROM gpus ORDER BY position, id")
+        if shown is None or r["id"] in shown
     ]
     blocked = blocked_task_ids(conn)
     bookings = [
-        booking_json(r, blocked) for r in conn.execute(BOOKING_SELECT + " ORDER BY b.start_at, b.id")
+        booking_json(r, blocked)
+        for r in conn.execute(BOOKING_SELECT + " ORDER BY b.start_at, b.id")
+        if shown is None or r["gpu_id"] in shown
     ]
     return {"gpus": gpus, "bookings": bookings}
 
@@ -684,8 +733,9 @@ def hardware_summary(conn, monitor=None):
     them has a known model or memory (e.g. only the placeholder "GPU 0"), the
     server machine's own GPUs are used instead, if nvidia-smi can see them.
     """
-    rows = conn.execute("SELECT name, model, memory_gb FROM gpus WHERE active = 1 ORDER BY position, id").fetchall()
-    specs = [(r["model"], r["memory_gb"]) for r in rows]
+    shown = shown_gpu_ids(conn, monitor)
+    rows = conn.execute("SELECT id, model, memory_gb FROM gpus WHERE active = 1 ORDER BY position, id").fetchall()
+    specs = [(r["model"], r["memory_gb"]) for r in rows if shown is None or r["id"] in shown]
     source = "booked on the team board"
     if not any(model or mem for model, mem in specs) and monitor is not None:
         snap = monitor.snapshot()
@@ -706,6 +756,51 @@ def hardware_summary(conn, monitor=None):
         parts.append(f"{n} × {model or 'unknown model'} ({memory})")
     total = len(specs)
     return f"{total} GPU{'s' if total != 1 else ''} {source}: " + "; ".join(parts)
+
+
+def add_found_gpus(conn, found):
+    """Put detected GPUs [(name, memory_gb, model)] on the board: new ones are
+    added, ones already there get their memory and model refreshed. No commit.
+    Returns (added names, updated names)."""
+    taken = {r["name"] for r in conn.execute("SELECT name FROM gpus")}
+    pos = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM gpus").fetchone()[0]
+    added, updated = [], []
+    # The placeholder "GPU 0" a fresh board starts with stands for "a GPU we haven't
+    # described yet": the first detected GPU takes its place instead of adding a
+    # second row, as long as nobody renamed, described or booked it.
+    placeholder = conn.execute(
+        """SELECT id FROM gpus g WHERE id = ? AND name = ? AND memory_gb IS NULL AND model IS NULL
+           AND NOT EXISTS (SELECT 1 FROM gpu_bookings b WHERE b.gpu_id = g.id)""",
+        DEFAULT_GPU,
+    ).fetchone()
+    for name, mem, *rest in found:
+        model = rest[0] if rest else None
+        if name not in taken and placeholder is not None:
+            conn.execute(
+                "UPDATE gpus SET name = ?, memory_gb = ?, model = ?, active = 1 WHERE id = ?",
+                (name, mem, model, placeholder["id"]),
+            )
+            placeholder = None
+            taken.add(name)
+            added.append(name)
+            continue
+        if name in taken:
+            # Already on the board: refresh what the hardware reports.
+            cur = conn.execute(
+                "UPDATE gpus SET memory_gb = COALESCE(?, memory_gb), model = COALESCE(?, model) "
+                "WHERE name = ? AND (memory_gb IS NOT COALESCE(?, memory_gb) "
+                "OR model IS NOT COALESCE(?, model))",
+                (mem, model, name, mem, model),
+            )
+            if cur.rowcount:
+                updated.append(name)
+            continue
+        conn.execute(
+            "INSERT INTO gpus (id, name, memory_gb, model, active, position) VALUES (?, ?, ?, ?, 1, ?)",
+            (new_id("gpu"), name, mem, model, pos + len(added)),
+        )
+        added.append(name)
+    return added, updated
 
 
 def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpus, monitor=None, load_tasks=None):
@@ -764,44 +859,7 @@ def register_gpu_routes(app, db, build_board, now_iso, detector=detect_local_gpu
     def detect_gpus():
         conn = db()
         found = detector()
-        taken = {r["name"] for r in conn.execute("SELECT name FROM gpus")}
-        pos = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM gpus").fetchone()[0]
-        added, updated = [], []
-        # The placeholder "GPU 0" a fresh board starts with stands for "a GPU we haven't
-        # described yet": the first detected GPU takes its place instead of adding a
-        # second row, as long as nobody renamed, described or booked it.
-        placeholder = conn.execute(
-            """SELECT id FROM gpus g WHERE id = ? AND name = ? AND memory_gb IS NULL AND model IS NULL
-               AND NOT EXISTS (SELECT 1 FROM gpu_bookings b WHERE b.gpu_id = g.id)""",
-            DEFAULT_GPU,
-        ).fetchone()
-        for name, mem, *rest in found:
-            model = rest[0] if rest else None
-            if name not in taken and placeholder is not None:
-                conn.execute(
-                    "UPDATE gpus SET name = ?, memory_gb = ?, model = ?, active = 1 WHERE id = ?",
-                    (name, mem, model, placeholder["id"]),
-                )
-                placeholder = None
-                taken.add(name)
-                added.append(name)
-                continue
-            if name in taken:
-                # Already on the board: refresh what the hardware reports.
-                cur = conn.execute(
-                    "UPDATE gpus SET memory_gb = COALESCE(?, memory_gb), model = COALESCE(?, model) "
-                    "WHERE name = ? AND (memory_gb IS NOT COALESCE(?, memory_gb) "
-                    "OR model IS NOT COALESCE(?, model))",
-                    (mem, model, name, mem, model),
-                )
-                if cur.rowcount:
-                    updated.append(name)
-                continue
-            conn.execute(
-                "INSERT INTO gpus (id, name, memory_gb, model, active, position) VALUES (?, ?, ?, ?, 1, ?)",
-                (new_id("gpu"), name, mem, model, pos + len(added)),
-            )
-            added.append(name)
+        added, updated = add_found_gpus(conn, found)
         conn.commit()
         return schedule_response(found=len(found), added=added, updated=updated)
 

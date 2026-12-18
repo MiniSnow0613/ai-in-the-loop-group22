@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createMember, createTask, deleteMember, deleteTask, fetchBoard, fetchGpuSchedule, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
-import ChatPanel from "./ChatPanel.jsx";
+import ChatPanel, { clearSavedChat } from "./ChatPanel.jsx";
+import ErrorBoundary from "./ErrorBoundary.jsx";
 import GpuSchedule from "./GpuSchedule.jsx";
 import ManageMembers from "./ManageMembers.jsx";
 import NewTaskForm from "./NewTaskForm.jsx";
@@ -634,14 +635,21 @@ export default function App() {
         }}
       />
 
-      <ChatPanel
-        boardTasks={board.tasks}
-        onTasksAdded={(newBoard, createdIds) => {
-          setBoard(newBoard);
-          setError("");
-          if (createdIds.length > 0) locateTask(createdIds[0]);
-        }}
-      />
+      <ErrorBoundary
+        label="The AI Assistant"
+        className="chat"
+        resetLabel="Restart the AI Assistant"
+        onReset={clearSavedChat}
+      >
+        <ChatPanel
+          boardTasks={board.tasks}
+          onTasksAdded={(newBoard, createdIds) => {
+            setBoard(newBoard);
+            setError("");
+            if (createdIds.length > 0) locateTask(createdIds[0]);
+          }}
+        />
+      </ErrorBoundary>
 
       {selectedTask && (
         <TaskDetail

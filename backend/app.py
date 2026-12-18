@@ -765,11 +765,22 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     app.config["GPU_ESTIMATE_RUNNER"] = gpu_estimate_runner or run_in_background
     # Live use of this machine's GPUs (nvidia-smi). BOARD_LOCAL_GPUS=0 turns it off,
     # which the tests do in conftest.py so no test depends on the developer's GPU.
+    sync_local = False
     if gpu_monitor is None:
         local_on = os.environ.get("BOARD_LOCAL_GPUS", "1").strip() != "0"
         gpu_monitor = gpu.LocalGpuMonitor() if local_on else gpu.LocalGpuMonitor(query=gpu.no_local_gpus)
+        sync_local = local_on
     app.config["GPU_MONITOR"] = gpu_monitor
     init_db(app.config["DB_PATH"])
+    if sync_local:
+        # This machine's GPUs go on the board at start-up; while they are there the
+        # GPU schedule shows only them (gpu.shown_gpu_ids()). Without GPUs the board
+        # keeps its default GPUs.
+        conn = connect(app.config["DB_PATH"])
+        try:
+            gpu.sync_local_gpus(conn, gpu_monitor)
+        finally:
+            conn.close()
 
     def db():
         if "db" not in g:

@@ -280,3 +280,49 @@ def test_estimate_and_suggest_get_the_hardware(tmp_path):
     task_id = c.get("/api/board").get_json()["tasks"][0]["id"]
     assert c.post(f"/api/tasks/{task_id}/estimate", json={}).status_code in (200, 202)
     assert fake.hardware[-1] == expected
+
+
+# ---------- only this machine's GPUs when it has any ----------
+
+def test_schedule_shows_only_local_gpus_when_the_machine_has_some(tmp_path):
+    m = monitor_with([local(0), local(1)])
+    app = create_app(tmp_path / "s.db", gpu_monitor=m)
+    from app import connect
+    conn = connect(app.config["DB_PATH"])
+    try:
+        conn.execute("INSERT INTO gpus (id, name, memory_gb, active, position) "
+                     "VALUES ('lab-0', 'lab-server / GPU 0', 24, 1, 5)")
+        conn.commit()
+        assert gpu.sync_local_gpus(conn, m) == ["lab / GPU 0", "lab / GPU 1"]
+        assert gpu.sync_local_gpus(conn, m) == []  # already there
+    finally:
+        conn.close()
+    c = app.test_client()
+    c.post("/api/gpu-bookings", json={"gpuId": "lab-0", "label": "Other lab",
+                                      "startAt": "2026-12-20T10:00", "endAt": "2026-12-20T12:00"})
+    body = c.get("/api/gpus").get_json()
+    assert [g["name"] for g in body["gpus"]] == ["lab / GPU 0", "lab / GPU 1"]
+    assert body["bookings"] == []  # the booking on the lab server is not shown
+    with app.app_context():
+        conn = connect(app.config["DB_PATH"])
+        try:
+            assert "lab-0" not in {g["id"] for g in gpu.schedule_resources(conn)["gpus"]}
+            assert gpu.schedule_resources(conn)["bookings"] == []
+        finally:
+            conn.close()
+
+
+def test_schedule_keeps_the_default_gpus_without_local_gpus(tmp_path):
+    m = gpu.LocalGpuMonitor(query=gpu.no_local_gpus, host="lab")
+    app = create_app(tmp_path / "o.db", gpu_monitor=m)
+    from app import connect
+    conn = connect(app.config["DB_PATH"])
+    try:
+        conn.execute("INSERT INTO gpus (id, name, memory_gb, active, position) "
+                     "VALUES ('lab-0', 'lab-server / GPU 0', 24, 1, 5)")
+        conn.commit()
+        assert gpu.sync_local_gpus(conn, m) == []
+    finally:
+        conn.close()
+    names = [g["name"] for g in app.test_client().get("/api/gpus").get_json()["gpus"]]
+    assert names == ["GPU 0", "lab-server / GPU 0"]
