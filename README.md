@@ -205,6 +205,26 @@ AI 會使用主機在 AI settings 存好的 key。要新增或更換 key，請�
 
 **安全提醒**：看板沒有登入功能。同一個網路上的任何人都能查看和修改看板，也能用主機的 key 呼叫 AI。只在信任的網路使用（不要在咖啡廳等公共 Wi-Fi），用完請按 Ctrl+C 停止伺服器。
 
+#### 從其他網路連線（SSH tunnel）
+
+主機是有 SSH 帳號的伺服器（例如實驗室的 GPU 機器）時，不需要開放任何連接埠，也不用密碼或 HTTPS：用第 5 步的方式啟動（只接受主機自己的連線），每個人再用自己的 SSH 帳號建立 tunnel。
+
+主機（Linux）啟動：
+
+```bash
+BOARD_DB_PATH=backend/data/board_demo.db PORT=5001 backend/.venv/bin/python backend/app.py
+```
+
+每個想看網頁的人在自己的電腦執行（保持這個視窗開著）：
+
+```bash
+ssh -N -L 5001:127.0.0.1:5001 <帳號>@<主機位址>
+```
+
+然後開啟 [http://localhost:5001](http://localhost:5001)。如果自己電腦的 5001 已被占用，把第一個 `5001` 換成別的號碼（例如 `-L 5002:127.0.0.1:5001`，再開 `http://localhost:5002`）。VS Code Remote-SSH 的 **Ports** 面板轉送 5001 也可以。
+
+能連上看板的只有能 SSH 登入主機的人，連線也由 SSH 加密。注意：經過 tunnel 的請求在伺服器看來都來自主機本身，所以每個透過 tunnel 連線的人都能修改 **AI settings**。
+
 ### 9. 重設 Demo 與更新程式
 
 - **重設 Demo**：再執行一次第 4 步的 `seed_demo.py`，然後在網頁按 F5。這會清除所有分工、進度、GPU 預約和用 AI 加入的任務（伺服器執行中也可以重設）。`create_empty_demo.py` 則要先停止伺服器；如果空白看板已經存在，它會要求輸入 `REPLACE` 確認，並先備份舊檔。
