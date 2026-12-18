@@ -78,6 +78,10 @@
 **Why:** With two sources, a variable left in the PowerShell window overwrote the provider and key saved in AI settings on every restart, and `flask run` did not read `.env` at all. One source means what the user saved is what the server uses.
 **Alternatives considered:** Keep both and let `.env` win. Rejected: users still could not tell which value was in use, and the README had to explain two setups.
 
+## 2026-12-16 — Transfer code steward
+**What:** Handed over the code steward role from wachsu to YinXuan1223.
+**Why:** Routine role rotation / workload balancing.
+
 ## 2026-12-18 — GPU resources order the Timeline
 **What:** The schedule check also counts GPU time. Within any time range, the GPU hours still needed by open GPU tasks planned in it must fit in the free time of the active GPUs they can use (bookings of other work taken out). Tasks can say how many GPUs a run uses at once and how much memory each GPU needs. Too little GPU time blocks a change of the times; a change of GPU needs is saved and the conflict is shown.
 **Why:** Two tasks without a dependency could still not run together when there were not enough GPUs, and the board showed them side by side without a warning.
@@ -96,6 +100,6 @@
 **Why:** Stretching left the old time behind, so after a few moves a 4-hour run sat inside a task of several days. Users also could not see when a GPU was free until a drop was refused.
 **Alternative rejected:** Creating a booking automatically when a task is dropped. Planned times still never create bookings; the user books on the GPU schedule.
 
-## 2026-12-16 — Transfer code steward
-**What:** Handed over the code steward role from wachsu to YinXuan1223.
+## 2026-12-18 — Transfer code steward
+**What:** Handed over the code steward role from YinXuan1223 to wachsu.
 **Why:** Routine role rotation / workload balancing.
