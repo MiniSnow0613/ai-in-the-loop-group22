@@ -267,7 +267,11 @@ def test_demo_seed_layout_and_reset(tmp_path):
     patch(client, "demo-dataset-2", status="done")
     patch(client, "demo-train-act", assigneeId="member-b")
     seed_demo.build(db)
-    assert create_app(db).test_client().get("/api/board").get_json() == board
+    # updatedAt is the time of the rebuild, which may be a second later.
+    def without_times(b):
+        return {**b, "tasks": [{k: v for k, v in t.items() if k != "updatedAt"} for t in b["tasks"]]}
+
+    assert without_times(create_app(db).test_client().get("/api/board").get_json()) == without_times(board)
 
 
 def test_demo_seed_refuses_main_database():

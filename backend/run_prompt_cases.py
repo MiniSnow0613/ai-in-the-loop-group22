@@ -11,6 +11,7 @@ docs/PROMPT_TESTS.md. Uses the same prompts and parsers as the app:
 - S cases: task suggestions (SYSTEM_PROMPT), including messages that are not work to plan.
 - N cases: SYSTEM_PROMPT with work that is not a machine learning experiment.
 - Q cases: SYSTEM_PROMPT with a question about the board's tasks ("which tasks are completed?").
+- H cases: TASK_ESTIMATE_PROMPT with the team's GPUs ("Team GPUs" line) in the message.
 - G and W cases: TASK_ESTIMATE_PROMPT, where one call returns both the GPU part
   and the workload part.
 """
@@ -88,6 +89,18 @@ GPU_CASES = [
     ("G7", "整理會議紀錄", "把週會討論的重點整理成文件。", False, None),
 ]
 
+# GPU part with the team's GPUs in the prompt (gpu.hardware_summary() text):
+# (case id, title, description, hardware, expected hours range). H1/H2 and H3/H4 are
+# the same task on a small and a large GPU; the small GPU should get more hours.
+SMALL_GPU = "1 GPU on the server machine: 1 × NVIDIA GeForce RTX 2050 (4 GB memory)"
+LARGE_GPUS = "4 GPUs booked on the team board: 4 × NVIDIA A100-SXM4-80GB (80 GB memory each)"
+HARDWARE_CASES = [
+    ("H1", "Fine-tune a 7B language model with LoRA", "3 epochs on 50k instruction pairs.", SMALL_GPU, (24, 336)),
+    ("H2", "Fine-tune a 7B language model with LoRA", "3 epochs on 50k instruction pairs.", LARGE_GPUS, (2, 96)),
+    ("H3", "重新訓練模型", "用新版資料集訓練 policy，大約跑 20 個 epoch。", SMALL_GPU, (4, 200)),
+    ("H4", "重新訓練模型", "用新版資料集訓練 policy，大約跑 20 個 epoch。", LARGE_GPUS, (1, 72)),
+]
+
 # Workload part: (case id, title, description, work hours range, difficulty range)
 WORK_CASES = [
     ("W1", "Fix a typo in the README", "One wrong word in the setup section.", (0.5, 2), (1, 2)),
@@ -153,9 +166,9 @@ def run_board_question(suggester, cid, message, status, assignee=None):
     print(f"{cid} {message}\n  expected: no tasks, reply {want_reply!r}\n  observed: {observed}\n  -> {verdict}\n")
 
 
-def run_estimate(suggester, cid, title, desc, expected, judge):
+def run_estimate(suggester, cid, title, desc, expected, judge, hardware=None):
     try:
-        est = suggester.estimate_task(title, desc)
+        est = suggester.estimate_task(title, desc, hardware=hardware)
         observed = f"gpu={est['gpu']}\n            work={est['work']}"
         verdict = judge(est)
     except SuggestionError as e:
@@ -185,6 +198,12 @@ def main(selected):
             expected = f"gpu needed={needed}" + (f", hours {hours[0]}-{hours[1]}" if hours else "")
             run_estimate(suggester, cid, title, desc, expected,
                          lambda est, needed=needed, hours=hours: check_gpu(needed, hours, est["gpu"]))
+            time.sleep(PAUSE_SECONDS)
+    for cid, title, desc, hardware, hours in HARDWARE_CASES:
+        if wanted(cid):
+            expected = f"gpu needed=True, hours {hours[0]}-{hours[1]} on: {hardware}"
+            run_estimate(suggester, cid, title, desc, expected,
+                         lambda est, hours=hours: check_gpu(True, hours, est["gpu"]), hardware=hardware)
             time.sleep(PAUSE_SECONDS)
     for cid, title, desc, hours, stars in WORK_CASES:
         if wanted(cid):

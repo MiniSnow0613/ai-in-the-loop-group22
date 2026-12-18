@@ -1,4 +1,4 @@
-"""Date-based Timeline through the Task API (app.py + schedule.py).
+"""Hour-based Timeline through the Task API (app.py + schedule.py).
 
 Every test uses its own temporary database; no development or demo database
 is opened.
@@ -31,7 +31,9 @@ def add(client, title, prerequisites=()):
 
 @pytest.fixture
 def chain(tmp_path):
-    """data (A, Nov 23-24) -> train (B, Nov 25-27) -> eval (unscheduled)."""
+    """data (A, Nov 23-24) -> train (B, Nov 25-27) -> eval (unscheduled).
+
+    Sent as plain dates: whole days, stored as times (start 00:00, end 00:00 the day after)."""
     client = make(tmp_path)
     data = add(client, "Update dataset")
     train = add(client, "Train model", [data])
@@ -58,26 +60,27 @@ def test_new_tasks_are_unscheduled(tmp_path):
 def test_drag_style_assign_and_schedule_in_one_request(tmp_path):
     client = make(tmp_path)
     tid = add(client, "Collect rollouts")
-    resp = patch(client, tid, assigneeId="member-b", plannedStart="2026-11-24", plannedEnd="2026-11-24")
+    resp = patch(client, tid, assigneeId="member-b", plannedStart="2026-11-24T09:00", plannedEnd="2026-11-24T13:30")
     assert resp.status_code == 200
     body = resp.get_json()
     t = task(body, tid)
-    assert (t["assigneeId"], t["plannedStart"], t["plannedEnd"], t["scheduled"]) == ("member-b", "2026-11-24", "2026-11-24", True)
+    assert (t["assigneeId"], t["plannedStart"], t["plannedEnd"], t["scheduled"]) == ("member-b", "2026-11-24T09:00", "2026-11-24T13:30", True)
     assert body["warnings"] == []
-    assert stored(client, tid)["plannedEnd"] == "2026-11-24"  # persisted
+    assert stored(client, tid)["plannedEnd"] == "2026-11-24T13:30"  # persisted
 
 
-def test_dates_are_normalized_and_one_date_can_be_sent_alone(chain):
+def test_times_are_normalized_and_one_time_can_be_sent_alone(chain):
     client, data, _, _ = chain
-    t = task(patch(client, data, plannedEnd=" 2026-11-24 ").get_json(), data)  # start kept as stored
-    assert (t["plannedStart"], t["plannedEnd"]) == ("2026-11-23", "2026-11-24")
+    assert (stored(client, data)["plannedStart"], stored(client, data)["plannedEnd"]) == ("2026-11-23T00:00", "2026-11-25T00:00")
+    t = task(patch(client, data, plannedEnd=" 2026-11-24T18:00 ").get_json(), data)  # start kept as stored
+    assert (t["plannedStart"], t["plannedEnd"]) == ("2026-11-23T00:00", "2026-11-24T18:00")
 
 
 def test_work_hours_are_independent_of_dates_and_gpu_hours(chain):
     client, data, _, _ = chain
     t = task(patch(client, data, workHours=30).get_json(), data)
     assert t["workHours"] == 30.0
-    assert (t["plannedStart"], t["plannedEnd"]) == ("2026-11-23", "2026-11-24")  # 30h does not stretch the range
+    assert (t["plannedStart"], t["plannedEnd"]) == ("2026-11-23T00:00", "2026-11-25T00:00")  # 30h does not stretch the range
     assert t["gpuHours"] is None and t["needsGpu"] is False
     t = task(patch(client, data, gpuHours=6).get_json(), data)
     assert (t["workHours"], t["gpuHours"]) == (30.0, 6.0)
@@ -85,8 +88,10 @@ def test_work_hours_are_independent_of_dates_and_gpu_hours(chain):
 
 
 @pytest.mark.parametrize("body, message", [
-    ({"plannedStart": "2026-11-25", "plannedEnd": "2026-11-24"}, "before the planned start"),
-    ({"plannedStart": "2026/11/24", "plannedEnd": "2026-11-24"}, "YYYY-MM-DD"),
+    ({"plannedStart": "2026-11-25", "plannedEnd": "2026-11-24"}, "after the planned start"),
+    ({"plannedStart": "2026-11-24T10:00", "plannedEnd": "2026-11-24T10:00"}, "after the planned start"),
+    ({"plannedStart": "2026/11/24", "plannedEnd": "2026-11-24"}, "a time like 2026-11-23T09:00"),
+    ({"plannedStart": "2026-11-24T10:15", "plannedEnd": "2026-11-24T12:00"}, "on the hour or half hour"),
     ({"plannedStart": "2026-02-30", "plannedEnd": "2026-03-01"}, "not a real date"),
     ({"plannedStart": "2026-11-24"}, "Set both"),  # nothing stored yet
     ({"plannedStart": "2026-01-01", "plannedEnd": "2027-06-01"}, "at most 366 days"),
@@ -106,16 +111,18 @@ def test_invalid_schedule_requests_are_rejected_without_saving(tmp_path, body, m
 
 # ---------- dependency rules ----------
 
-def test_dependent_cannot_start_on_or_before_prerequisite_end(chain):
+def test_dependent_cannot_start_before_prerequisite_end(chain):
     client, data, train, _ = chain
     before = stored(client, train)
-    resp = patch(client, train, assigneeId="member-a", plannedStart="2026-11-24", plannedEnd="2026-11-26")
+    resp = patch(client, train, assigneeId="member-a", plannedStart="2026-11-24T23:30", plannedEnd="2026-11-26T12:00")
     assert resp.status_code == 409
     body = resp.get_json()
     assert body["code"] == "schedule_conflict" and body["error"].startswith("Not saved.")
     assert body["conflicts"][0]["code"] == "starts_before_prerequisite_ends"
-    assert "2026-11-25 or later" in body["error"]
-    assert stored(client, train) == before  # neither dates nor assignee changed
+    assert "Start it at 2026-11-25 00:00 or later" in body["error"]
+    assert stored(client, train) == before  # neither times nor assignee changed
+    # Right when the prerequisite ends is fine.
+    assert patch(client, train, plannedStart="2026-11-25T00:00", plannedEnd="2026-11-26T12:00").status_code == 200
 
 
 def test_moving_a_scheduled_task_keeps_rules(chain):
@@ -123,7 +130,7 @@ def test_moving_a_scheduled_task_keeps_rules(chain):
     resp = patch(client, train, assigneeId="member-a", plannedStart="2026-11-26", plannedEnd="2026-11-28")
     assert resp.status_code == 200
     t = task(resp.get_json(), train)
-    assert (t["assigneeId"], t["plannedStart"], t["plannedEnd"]) == ("member-a", "2026-11-26", "2026-11-28")
+    assert (t["assigneeId"], t["plannedStart"], t["plannedEnd"]) == ("member-a", "2026-11-26T00:00", "2026-11-29T00:00")
 
 
 def test_upstream_task_moved_later_is_checked(chain):
@@ -132,8 +139,8 @@ def test_upstream_task_moved_later_is_checked(chain):
     assert resp.status_code == 409
     [conflict] = resp.get_json()["conflicts"]
     assert conflict["code"] == "ends_after_dependent_starts" and conflict["taskId"] == train
-    assert stored(client, data)["plannedEnd"] == "2026-11-24"
-    assert stored(client, train)["plannedStart"] == "2026-11-25"  # nothing rescheduled
+    assert stored(client, data)["plannedEnd"] == "2026-11-25T00:00"
+    assert stored(client, train)["plannedStart"] == "2026-11-25T00:00"  # nothing rescheduled
     assert patch(client, data, plannedStart="2026-11-20", plannedEnd="2026-11-21").status_code == 200
 
 
@@ -224,7 +231,7 @@ def test_reassigning_only_is_never_blocked_by_an_old_conflict(chain):
 def pre_schedule_schema():
     """app.SCHEMA as it was before this change (PR #23 GPU columns, no schedule columns)."""
     import app
-    new = ("planned_start", "planned_end", "work_hours", "Date-based Timeline", "scheduled only when",
+    new = ("planned_start", "planned_end", "work_hours", "Hour-based Timeline", "scheduled only when",
            "Estimated human work hours")
     lines = [line for line in app.SCHEMA.splitlines() if not any(n in line for n in new)]
     text = "\n".join(lines)
@@ -265,16 +272,33 @@ def test_migrates_a_database_without_schedule_columns(tmp_path):
     assert [p["id"] for p in t["prerequisites"]] == ["data"]
 
 
-def test_planned_dates_do_not_touch_gpu_bookings(chain):
+def test_dates_from_the_day_based_timeline_become_times(tmp_path):
+    db = tmp_path / "days.db"
+    client = create_app(db, gpu_detector=lambda: []).test_client()
+    tid = add(client, "Old task")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE tasks SET planned_start = '2026-11-23', planned_end = '2026-11-24' WHERE id = ?", (tid,))
+    conn.commit()
+    conn.close()
+    for _ in range(2):  # converted once, then left alone
+        t = task(create_app(db, gpu_detector=lambda: []).test_client().get("/api/board").get_json(), tid)
+        assert (t["plannedStart"], t["plannedEnd"]) == ("2026-11-23T00:00", "2026-11-25T00:00")
+
+
+def test_bookings_follow_the_task_but_gpu_hours_stay(chain):
+    # Details of the sync are in test_gpu_sync.py.
     client, data, train, _ = chain
     patch(client, train, gpuHours=6)
     resp = client.post("/api/gpu-bookings", json={"gpuId": "gpu-0", "taskId": train,
-                                                  "startAt": "2026-12-10T09:00", "endAt": "2026-12-10T12:00"})
-    assert resp.status_code in (200, 201), resp.get_json()  # outside the planned days: allowed
-    bookings_before = client.get("/api/gpus").get_json()["bookings"]
+                                                  "startAt": "2026-11-25T09:00", "endAt": "2026-11-25T12:00"})
+    assert resp.status_code == 200, resp.get_json()
+    # Moved by a day with the same length: the booking moves along.
     assert patch(client, train, plannedStart="2026-11-26", plannedEnd="2026-11-28").status_code == 200
+    [b] = client.get("/api/gpus").get_json()["bookings"]
+    assert (b["startAt"], b["endAt"]) == ("2026-11-26T09:00", "2026-11-26T12:00")
+    # Cleared: the booking stays where it is.
     assert patch(client, train, plannedStart=None, plannedEnd=None).status_code == 200
-    assert client.get("/api/gpus").get_json()["bookings"] == bookings_before
+    assert client.get("/api/gpus").get_json()["bookings"] == [b]
     t = stored(client, train)
     assert t["gpuHours"] == 6.0 and t["bookedGpuHours"] == 3.0
 
@@ -290,4 +314,27 @@ def test_demo_seed_is_scheduled_without_conflicts(tmp_path):
     assert unscheduled == {"Train ACT policy", "Train Diffusion Policy",
                            "Evaluate policies in Isaac Sim", "Analyze results and propose improvements"}
     ds3 = task(board, "demo-dataset-3")
-    assert (ds3["plannedStart"], ds3["plannedEnd"]) == ("2026-11-23", "2026-11-26")  # Mon-Thu of that week
+    assert (ds3["plannedStart"], ds3["plannedEnd"]) == ("2026-11-23T09:00", "2026-11-26T18:00")  # Mon-Thu of that week
+
+
+# ---------- no planning in the past ----------
+
+def test_a_task_can_not_be_dropped_into_the_past(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    import gpu
+
+    monkeypatch.setattr(gpu, "current_time", lambda: datetime(2026, 11, 24, 10, 10))
+    client = make(tmp_path)
+    tid = add(client, "Train model")
+    resp = patch(client, tid, assigneeId="member-a", plannedStart="2026-11-24T09:00", plannedEnd="2026-11-24T12:00")
+    assert resp.status_code == 409
+    body = resp.get_json()
+    assert body["code"] == "schedule_conflict" and [c["code"] for c in body["conflicts"]] == ["past"]
+    assert stored(client, tid)["plannedStart"] is None  # nothing saved
+    resp = patch(client, tid, assigneeId="member-a", plannedStart="2026-11-24T11:00", plannedEnd="2026-11-24T14:00")
+    assert resp.status_code == 200, resp.get_json()
+    # Started tasks keep their start; a later end is fine, an end before now is not.
+    monkeypatch.setattr(gpu, "current_time", lambda: datetime(2026, 11, 24, 12, 0))
+    assert patch(client, tid, plannedEnd="2026-11-24T18:00").status_code == 200
+    assert patch(client, tid, plannedEnd="2026-11-24T12:00").status_code == 409

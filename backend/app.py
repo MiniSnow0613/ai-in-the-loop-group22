@@ -55,8 +55,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     gpu_estimate_status TEXT,
     gpu_estimate_reason TEXT,
     gpu_estimate_error  TEXT,
-    -- Date-based Timeline (rules in schedule.py): local "YYYY-MM-DD", end inclusive.
-    -- A task is scheduled only when both dates are set.
+    -- What one run needs: GPUs at the same time (NULL = 1) and memory per GPU in GB
+    -- (NULL = any GPU). Checked against the board's GPUs in schedule.py.
+    gpu_count           INTEGER,
+    gpu_memory_gb       INTEGER,
+    -- Hour-based Timeline (rules in schedule.py): local "YYYY-MM-DDTHH:MM", end exclusive.
+    -- A task is scheduled only when both times are set.
     planned_start TEXT,
     planned_end   TEXT,
     -- Estimated human work hours. Separate from gpu_hours; never decides the dates.
@@ -86,6 +90,7 @@ CREATE TABLE IF NOT EXISTS gpus (
     id        TEXT PRIMARY KEY,
     name      TEXT NOT NULL,
     memory_gb INTEGER,
+    model     TEXT,
     active    INTEGER NOT NULL DEFAULT 1,
     position  INTEGER NOT NULL DEFAULT 0
 );
@@ -116,6 +121,8 @@ ADDED_TASK_COLUMNS = {
     "gpu_estimate_status": "TEXT",
     "gpu_estimate_reason": "TEXT",
     "gpu_estimate_error": "TEXT",
+    "gpu_count": "INTEGER",
+    "gpu_memory_gb": "INTEGER",
     "planned_start": "TEXT",
     "planned_end": "TEXT",
     "work_hours": "REAL",
@@ -125,6 +132,10 @@ ADDED_TASK_COLUMNS = {
     "work_estimate_reason": "TEXT",
     "estimate_gpu_wanted": "INTEGER",
     "estimate_work_wanted": "INTEGER",
+}
+
+ADDED_GPU_COLUMNS = {
+    "model": "TEXT",  # e.g. "NVIDIA GeForce RTX 4090", filled by "Detect GPUs"
 }
 
 ESTIMATE_PARTS = ("gpu", "work")
@@ -183,6 +194,16 @@ def migrate_legacy_dependencies(conn):
     conn.execute("INSERT INTO meta (key, value) VALUES ('dependencies_migrated', ?)", (now_iso(),))
 
 
+def migrate_planned_dates(conn):
+    """Planned dates from the day-based Timeline ("YYYY-MM-DD", end day included)
+    become times: start at 00:00, end at 00:00 the day after the last day."""
+    conn.execute("UPDATE tasks SET planned_start = planned_start || 'T00:00' WHERE length(planned_start) = 10")
+    conn.execute(
+        "UPDATE tasks SET planned_end = strftime('%Y-%m-%dT%H:%M', planned_end, '+1 day') "
+        "WHERE length(planned_end) = 10"
+    )
+
+
 def init_db(db_path):
     """Create/upgrade tables and insert example data exactly once (tracked in meta)."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -193,7 +214,12 @@ def init_db(db_path):
         for col, col_type in ADDED_TASK_COLUMNS.items():
             if col not in existing:
                 conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {col_type}")
+        gpu_columns = {r["name"] for r in conn.execute("PRAGMA table_info(gpus)")}
+        for col, col_type in ADDED_GPU_COLUMNS.items():
+            if col not in gpu_columns:
+                conn.execute(f"ALTER TABLE gpus ADD COLUMN {col} {col_type}")
         migrate_legacy_dependencies(conn)
+        migrate_planned_dates(conn)
 
         if conn.execute("SELECT 1 FROM meta WHERE key = 'seeded'").fetchone() is None:
             conn.executemany(
@@ -283,8 +309,9 @@ def state_text(row, pending, member_names):
     return row["waiting_text"] or default
 
 
-def schedule_tasks(rows, prereqs):
+def schedule_tasks(rows, prereqs, done_gpu_hours=None):
     """Tasks in the plain form schedule.py works on: {id: {...}}."""
+    done_gpu_hours = done_gpu_hours or {}
     return {
         r["id"]: {
             "id": r["id"],
@@ -294,6 +321,11 @@ def schedule_tasks(rows, prereqs):
             "planned_start": r["planned_start"],
             "planned_end": r["planned_end"],
             "prerequisites": list(prereqs.get(r["id"], [])),
+            "needs_gpu": bool(r["needs_gpu"]),
+            "gpu_hours": r["gpu_hours"],
+            "gpu_count": r["gpu_count"],
+            "gpu_memory_gb": r["gpu_memory_gb"],
+            "gpu_done_hours": done_gpu_hours.get(r["id"], 0),
         }
         for r in rows
     }
@@ -301,7 +333,7 @@ def schedule_tasks(rows, prereqs):
 
 def load_schedule_tasks(conn):
     rows = conn.execute("SELECT * FROM tasks ORDER BY position, id").fetchall()
-    return schedule_tasks(rows, load_prerequisites(conn, {r["id"] for r in rows}))
+    return schedule_tasks(rows, load_prerequisites(conn, {r["id"] for r in rows}), gpu.done_hours(conn))
 
 
 def prerequisite_link_blocks(by_id, prereqs, dependents):
@@ -336,9 +368,11 @@ def build_board(conn):
         for p in prereqs[tid]:
             dependents[p].append(tid)
     # Dependency levels ("row") are kept for a future dependency graph view;
-    # the Timeline itself is placed by planned dates.
+    # the Timeline itself is placed by planned times.
     timeline_rows = compute_rows(prereqs)
-    schedule_issues = schedule.board_issues(schedule_tasks(rows, prereqs))
+    schedule_issues = schedule.board_issues(
+        schedule_tasks(rows, prereqs, gpu.done_hours(conn)), gpu.schedule_resources(conn)
+    )
     link_blocks = prerequisite_link_blocks(by_id, prereqs, dependents)
     gpu_bookings = gpu.task_bookings(conn)
     booked_hours = gpu.booked_hours(conn)
@@ -387,6 +421,9 @@ def build_board(conn):
                 "gpuHours": r["gpu_hours"],
                 "gpuHoursSource": r["gpu_hours_source"],
                 "bookedGpuHours": booked_hours.get(r["id"], 0),
+                # One run's needs: GPUs at once (null = 1) and memory per GPU (null = any).
+                "gpuCount": r["gpu_count"],
+                "gpuMemoryGb": r["gpu_memory_gb"],
                 "gpuEstimate": {
                     "status": part_status(r, "estimate_gpu_wanted"),
                     "reason": r["gpu_estimate_reason"],
@@ -401,7 +438,7 @@ def build_board(conn):
                     "reason": r["work_estimate_reason"],
                     "error": r["gpu_estimate_error"],
                 },
-                # Date-based Timeline. Scheduled only when both dates are set.
+                # Hour-based Timeline ("YYYY-MM-DDTHH:MM", end exclusive). Scheduled only when both are set.
                 "plannedStart": r["planned_start"],
                 "plannedEnd": r["planned_end"],
                 "scheduled": bool(r["planned_start"] and r["planned_end"]),
@@ -568,7 +605,7 @@ BACKLOG_PAUSE_SECONDS = 3  # between backfill calls, to stay under free-plan rat
 BACKLOG_STOP_CODES = {"missing_key", "invalid_key", "invalid_provider", "insufficient_credits", "forbidden"}
 
 
-def run_task_estimate(db_path, suggester, task_id):
+def run_task_estimate(db_path, suggester, task_id, monitor=None):
     """Ask the AI about one task (GPU need and human workload) and store the answer.
 
     Runs outside any request, so it opens its own connection. Only a task whose
@@ -587,7 +624,9 @@ def run_task_estimate(db_path, suggester, task_id):
         if row is None:
             return None
         try:
-            est = suggester.estimate_task(row["title"], row["description"] or "")
+            # The team's GPUs (count, model, memory) make the GPU-hours estimate fit the hardware.
+            hardware = gpu.hardware_summary(conn, monitor)
+            est = suggester.estimate_task(row["title"], row["description"] or "", hardware=hardware)
         except SuggestionError as e:
             error = e
             conn.execute(
@@ -656,7 +695,7 @@ ORDER BY position, id
 """
 
 
-def run_estimate_backlog(db_path, suggester, pause=BACKLOG_PAUSE_SECONDS, sleep=time.sleep):
+def run_estimate_backlog(db_path, suggester, pause=BACKLOG_PAUSE_SECONDS, sleep=time.sleep, monitor=None):
     """Fill in missing AI estimates (GPU need, work hours, difficulty) for unfinished tasks.
 
     Runs once in the background when the server starts with an API key. Tasks
@@ -691,11 +730,11 @@ def run_estimate_backlog(db_path, suggester, pause=BACKLOG_PAUSE_SECONDS, sleep=
             sleep(pause)
         if not mark_pending(task_id, gpu_open, work_open):
             continue  # finished, deleted, or estimated meanwhile
-        error = run_task_estimate(db_path, suggester, task_id)
+        error = run_task_estimate(db_path, suggester, task_id, monitor=monitor)
         if error and error.code == "rate_limited":
             sleep(error.retry_after if error.retry_after is not None else 30)
             if mark_pending(task_id, gpu_open, work_open):
-                error = run_task_estimate(db_path, suggester, task_id)
+                error = run_task_estimate(db_path, suggester, task_id, monitor=monitor)
         if error and error.code in BACKLOG_STOP_CODES:
             break
 
@@ -710,7 +749,7 @@ ENV_FILE_LOCK = threading.Lock()
 
 
 def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_runner=None,
-               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None):
+               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None, gpu_monitor=None):
     app = Flask(__name__, static_folder=None)
     # Where the AI settings dialog saves the provider and keys (tests pass a temp file).
     app.config["ENV_PATH"] = str(env_path or LOCAL_ENV_PATH)
@@ -724,7 +763,24 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     app.config["SUGGESTER"] = suggester or AiSuggester(environ=load_local_env(app.config["ENV_PATH"]))
     # Tests run GPU estimates inline; the server runs them on a background thread.
     app.config["GPU_ESTIMATE_RUNNER"] = gpu_estimate_runner or run_in_background
+    # Live use of this machine's GPUs (nvidia-smi). BOARD_LOCAL_GPUS=0 turns it off,
+    # which the tests do in conftest.py so no test depends on the developer's GPU.
+    sync_local = False
+    if gpu_monitor is None:
+        local_on = os.environ.get("BOARD_LOCAL_GPUS", "1").strip() != "0"
+        gpu_monitor = gpu.LocalGpuMonitor() if local_on else gpu.LocalGpuMonitor(query=gpu.no_local_gpus)
+        sync_local = local_on
+    app.config["GPU_MONITOR"] = gpu_monitor
     init_db(app.config["DB_PATH"])
+    if sync_local:
+        # This machine's GPUs go on the board at start-up; while they are there the
+        # GPU schedule shows only them (gpu.shown_gpu_ids()). Without GPUs the board
+        # keeps its default GPUs.
+        conn = connect(app.config["DB_PATH"])
+        try:
+            gpu.sync_local_gpus(conn, gpu_monitor)
+        finally:
+            conn.close()
 
     def db():
         if "db" not in g:
@@ -866,6 +922,16 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             if updates.get("needs_gpu") != 0:
                 updates["needs_gpu"] = 1
 
+        # What one run needs; null clears (1 GPU, any memory). Checked against the
+        # board's GPUs in schedule.py; never creates or moves a booking.
+        for field, column, parse in (("gpuCount", "gpu_count", schedule.gpu_count_value),
+                                     ("gpuMemoryGb", "gpu_memory_gb", schedule.gpu_memory_value)):
+            if field in body:
+                try:
+                    updates[column] = parse(body[field])
+                except schedule.ScheduleError as e:
+                    return jsonify(error=str(e), code="invalid_gpu_need"), 400
+
         if "needs_gpu" in updates and row["gpu_estimate_status"] == "pending":
             # The person decided the GPU part; a late AI answer must not overwrite
             # it (its workload part may still be filled in).
@@ -883,17 +949,15 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
                 return jsonify(error="The description must be text."), 400
             updates["description"] = " ".join(description.split())[: ai_suggest.MAX_DESCRIPTION] or None
 
-        # Planned dates: send both, or one to keep the other as stored; null clears.
+        # Planned times: send both, or one to keep the other as stored; null clears.
         if "plannedStart" in body or "plannedEnd" in body:
             try:
-                start, end = schedule.parse_range(
+                updates["planned_start"], updates["planned_end"] = schedule.store_range(
                     body.get("plannedStart", row["planned_start"]),
                     body.get("plannedEnd", row["planned_end"]),
                 )
             except schedule.ScheduleError as e:
                 return jsonify(error=str(e), code="invalid_schedule"), 400
-            updates["planned_start"] = start.isoformat() if start else None
-            updates["planned_end"] = end.isoformat() if end else None
 
         # A person set or confirmed the work hours / the difficulty. Re-sending the
         # same value (e.g. saving other fields) does not confirm an AI estimate.
@@ -954,22 +1018,35 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             change["prerequisites"] = new_prereqs
         if "assignee_id" in updates and updates["assignee_id"] != current["assignee_id"]:
             change["assignee_id"] = updates["assignee_id"]
+        gpu_change = {k: updates[k] for k in schedule.GPU_FIELDS if k in updates and updates[k] != current[k]}
+        if gpu_change:
+            change["gpu"] = gpu_change
         warnings = []
         if change:
-            result = schedule.check_change(board_tasks, task_id, **change)
-            # Only new dates or prerequisites can create a date conflict; a new
-            # owner alone only changes overlap warnings.
-            if result["errors"] and ("planned_start" in change or "prerequisites" in change):
+            result = schedule.check_change(board_tasks, task_id, resources=gpu.schedule_resources(db()),
+                                           now=gpu.current_time(), **change)
+            # New dates or prerequisites can't be saved into a date conflict, and new
+            # dates can't be saved into too little GPU time. A new owner or new GPU
+            # needs are saved; GPU time problems they reveal come back as warnings
+            # (the needs are facts to plan around, not something to refuse).
+            dates_changed = "planned_start" in change
+            blocking = [
+                i for i in result["errors"]
+                if (dates_changed if i["code"] in schedule.GPU_DATE_CODES else dates_changed or "prerequisites" in change)
+            ]
+            if blocking:
                 return (
                     jsonify(
-                        error="Not saved. " + " ".join(i["message"] for i in result["errors"]),
+                        error="Not saved. " + " ".join(i["message"] for i in blocking),
                         code="schedule_conflict",
-                        conflicts=result["errors"],
+                        conflicts=blocking,
                         warnings=result["warnings"],
                     ),
                     409,
                 )
             warnings = result["warnings"]
+            if "gpu" in change:
+                warnings = [i for i in result["errors"] if i["code"] in schedule.GPU_DATE_CODES] + warnings
 
         updates["updated_at"] = now_iso()
         cols = ", ".join(f"{k} = ?" for k in updates)
@@ -980,9 +1057,22 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
                 "INSERT INTO task_dependencies (task_id, prerequisite_id) VALUES (?, ?)",
                 [(task_id, p) for p in new_prereqs],
             )
+        # The task's GPU bookings follow its new planned time; if they can't,
+        # nothing of this change is saved.
+        moved_bookings = 0
+        if "planned_start" in change:
+            try:
+                moved_bookings = gpu.follow_task(
+                    db(), task_id, current["title"],
+                    (current["planned_start"], current["planned_end"]),
+                    (change["planned_start"], change["planned_end"]),
+                )
+            except gpu.GpuError as e:
+                db().rollback()
+                return jsonify(error="Not saved. " + e.message, **e.extra), e.status
         db().commit()
         # The board, plus warnings about this change (saving was allowed).
-        return jsonify({**build_board(db()), "warnings": warnings})
+        return jsonify({**build_board(db()), "warnings": warnings, "movedBookings": moved_bookings})
 
     @app.delete("/api/tasks/<task_id>")
     def delete_task(task_id):
@@ -1052,7 +1142,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         )
         conn.commit()
         app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_task_estimate(app.config["DB_PATH"], app.config["SUGGESTER"], task_id)
+            lambda: run_task_estimate(app.config["DB_PATH"], app.config["SUGGESTER"], task_id,
+                                      monitor=app.config["GPU_MONITOR"])
         )
 
     def request_estimate(task_id, parts):
@@ -1186,7 +1277,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         ]
         members = [r["name"] for r in db().execute("SELECT name FROM members ORDER BY position, id")]
         try:
-            result = app.config["SUGGESTER"].suggest(description, board_tasks, members)
+            hardware = gpu.hardware_summary(db(), app.config["GPU_MONITOR"])
+            result = app.config["SUGGESTER"].suggest(description, board_tasks, members, hardware=hardware)
         except SuggestionError as e:
             return jsonify(e.to_json()), e.http_status
         tasks = result["tasks"]
@@ -1263,7 +1355,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
 
     # ---------- GPU list and bookings (rules in gpu.py) ----------
     # Tests pass a fake detector; the real one runs nvidia-smi on this machine.
-    gpu.register_gpu_routes(app, db, build_board, now_iso, detector=gpu_detector or gpu.detect_local_gpus)
+    gpu.register_gpu_routes(app, db, build_board, now_iso, detector=gpu_detector or gpu.detect_local_gpus,
+                            monitor=gpu_monitor, load_tasks=load_schedule_tasks)
 
     # Serve the built React app (npm run build) so one URL is enough.
     @app.get("/", defaults={"path": ""})
@@ -1284,7 +1377,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
     # theirs filled in automatically, one by one in the background.
     if estimate_backlog and can_estimate():
         app.config["GPU_ESTIMATE_RUNNER"](
-            lambda: run_estimate_backlog(app.config["DB_PATH"], app.config["SUGGESTER"], pause=backlog_pause)
+            lambda: run_estimate_backlog(app.config["DB_PATH"], app.config["SUGGESTER"], pause=backlog_pause,
+                                         monitor=gpu_monitor)
         )
 
     return app
