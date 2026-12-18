@@ -206,10 +206,12 @@ def test_a_moved_booking_that_would_overlap_another_one_stops_the_move(client):
 
 
 def test_a_moved_booking_cannot_go_into_the_past(client):
+    # The task itself can't move into the past (schedule rule), so its bookings stay too.
     tid = scheduled(client, "Train", "02T09:00", "02T18:00")
     book(client, tid, "02T10:00", "02T12:00")
     resp = patch(client, tid, plannedStart="2026-10-31T09:00", plannedEnd="2026-10-31T18:00")
-    assert resp.status_code == 409 and resp.get_json()["code"] == "past"
+    assert resp.status_code == 409 and [c["code"] for c in resp.get_json()["conflicts"]] == ["past"]
+    assert ("2026-11-02T10:00", "2026-11-02T12:00", "planned") in bookings(client, tid)
     assert times(client, tid) == ("2026-11-02T09:00", "2026-11-02T18:00")
 
 

@@ -1,12 +1,10 @@
 /*
- * When GPUs are free, for the colours on the week Timeline (WeekTimeline.jsx).
+ * When GPUs are free, for the colours on the Timeline (WeekTimeline.jsx).
  * Only a hint while planning: the server still checks every change (gpu.py,
  * schedule.py). Pure functions, no DOM. Times are "YYYY-MM-DDTHH:MM" strings.
  */
 import { addDays, addMinutes, dayStart, isScheduled, minutesBetween, SLOT_MINUTES } from "./dates.js";
 import { ACTIVE_BOOKING, eligibleGpus, findConflicts, runMinutes, shortGpuName } from "./gpuState.js";
-
-const WEEK_SLOTS = (7 * 24 * 60) / SLOT_MINUTES;
 
 /** Planned bookings that move along when this scheduled task is moved. */
 const movingBookings = (task, bookings) =>
@@ -26,19 +24,20 @@ function demandOf({ gpus, bookings }, task) {
 }
 
 /**
- * The visible week from `now` on, as ranges of equal GPU availability:
+ * The `days` days from `pageStart`, from `now` on, as ranges of equal GPU availability:
  * [{ from, to, row, rows, free, total, state }]. `row` is the 0-based half-hour
  * row. state: "free" (every GPU), "partial" (enough for the task, but not every
  * GPU) or "busy" (too few). Past time is left out.
  */
-export function gpuBands(schedule, task, weekStart, now) {
+export function gpuBands(schedule, task, pageStart, now, days = 7) {
   const { pool, blocking, count } = demandOf(schedule, task);
-  const week = dayStart(weekStart);
-  const weekEnd = dayStart(addDays(weekStart, 7));
-  const relevant = blocking.filter((b) => b.startAt < weekEnd && b.endAt > week);
+  const page = dayStart(pageStart);
+  const pageEnd = dayStart(addDays(pageStart, days));
+  const relevant = blocking.filter((b) => b.startAt < pageEnd && b.endAt > page);
   const bands = [];
-  for (let row = 0; row < WEEK_SLOTS; row += 1) {
-    const from = addMinutes(week, row * SLOT_MINUTES);
+  const slots = (days * 24 * 60) / SLOT_MINUTES;
+  for (let row = 0; row < slots; row += 1) {
+    const from = addMinutes(page, row * SLOT_MINUTES);
     const to = addMinutes(from, SLOT_MINUTES);
     if (to <= now) continue;
     const free = pool.filter((g) => findConflicts(relevant, g.id, from, to).length === 0).length;

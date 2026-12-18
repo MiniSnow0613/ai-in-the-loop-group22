@@ -315,3 +315,26 @@ def test_demo_seed_is_scheduled_without_conflicts(tmp_path):
                            "Evaluate policies in Isaac Sim", "Analyze results and propose improvements"}
     ds3 = task(board, "demo-dataset-3")
     assert (ds3["plannedStart"], ds3["plannedEnd"]) == ("2026-11-23T09:00", "2026-11-26T18:00")  # Mon-Thu of that week
+
+
+# ---------- no planning in the past ----------
+
+def test_a_task_can_not_be_dropped_into_the_past(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    import gpu
+
+    monkeypatch.setattr(gpu, "current_time", lambda: datetime(2026, 11, 24, 10, 10))
+    client = make(tmp_path)
+    tid = add(client, "Train model")
+    resp = patch(client, tid, assigneeId="member-a", plannedStart="2026-11-24T09:00", plannedEnd="2026-11-24T12:00")
+    assert resp.status_code == 409
+    body = resp.get_json()
+    assert body["code"] == "schedule_conflict" and [c["code"] for c in body["conflicts"]] == ["past"]
+    assert stored(client, tid)["plannedStart"] is None  # nothing saved
+    resp = patch(client, tid, assigneeId="member-a", plannedStart="2026-11-24T11:00", plannedEnd="2026-11-24T14:00")
+    assert resp.status_code == 200, resp.get_json()
+    # Started tasks keep their start; a later end is fine, an end before now is not.
+    monkeypatch.setattr(gpu, "current_time", lambda: datetime(2026, 11, 24, 12, 0))
+    assert patch(client, tid, plannedEnd="2026-11-24T18:00").status_code == 200
+    assert patch(client, tid, plannedEnd="2026-11-24T12:00").status_code == 409

@@ -7,8 +7,8 @@ import NewTaskForm from "./NewTaskForm.jsx";
 import SplitHandle, { loadPanelSizes, savePanelSizes } from "./SplitHandle.jsx";
 import TaskDetail from "./TaskDetail.jsx";
 import WeekTimeline from "./WeekTimeline.jsx";
-import { addDays, addMinutes, dayStart, isScheduled, startOfWeek, todayStr } from "./dates.js";
-import { dropLengthMinutes } from "./timelineLayout.js";
+import { addDays, addMinutes, dateOf, dayStart, isScheduled, startOfWeek, todayStr } from "./dates.js";
+import { DAYS, dropLengthMinutes } from "./timelineLayout.js";
 import { cardBand } from "./gpuState.js";
 import { formatWorkHours, isAiHours, isAiWork, starText } from "./workload.js";
 import { shownIssues } from "./scheduleIssues.js";
@@ -191,9 +191,10 @@ export default function App() {
   // What the GPU tab should show when opened from a task: { bookingId } or { bookTaskId }.
   const [gpuFocus, setGpuFocus] = useState(null);
   const [manageMembersOpen, setManageMembersOpen] = useState(false);
-  // Date-based Timeline: the visible week, and warnings from the last saved change.
+  // The day shown on the GPU schedule; the Timeline shows its week (shared, so
+  // both tabs stay in step; today at first). Also warnings from the last saved change.
   const today = todayStr();
-  const [week, setWeek] = useState(() => startOfWeek(today));
+  const [pageStart, setPageStart] = useState(() => today);
   // After a save: { kind: "warning", messages } for dependency warnings, else null
   // (same-member overlaps are allowed and not announced).
   const [notice, setNotice] = useState(null);
@@ -328,9 +329,9 @@ export default function App() {
     setSelected(null);
     const target = board?.tasks.find((t) => t.id === taskId);
     if (target && isScheduled(target)) {
-      const shown = startOfWeek(week);
-      if (target.plannedEnd <= dayStart(shown) || target.plannedStart >= dayStart(addDays(shown, 7))) {
-        setWeek(startOfWeek(target.plannedStart));
+      const week = startOfWeek(pageStart);
+      if (target.plannedEnd <= dayStart(week) || target.plannedStart >= dayStart(addDays(week, DAYS))) {
+        setPageStart(dateOf(target.plannedStart));
       }
     }
     setHighlightId(taskId);
@@ -448,7 +449,8 @@ export default function App() {
 
   const clampPoolHeight = (h) => {
     const total = workSplitRef.current?.clientHeight || window.innerHeight;
-    const max = Math.max(110, total - 190);
+    // Keep 320px for the Timeline: its week always fits, without scrolling (styles.css).
+    const max = Math.max(110, total - 320);
     return Math.round(Math.min(max, Math.max(110, h)));
   };
 
@@ -536,9 +538,9 @@ export default function App() {
             <WeekTimeline
               members={board.members}
               tasks={board.tasks}
-              weekStart={week}
+              pageStart={pageStart}
               today={today}
-              onWeekChange={setWeek}
+              onPageChange={setPageStart}
               onDropTask={handleTimelineDrop}
               onResizeTask={handleTimelineResize}
               onSelectTask={cardProps.onSelect}
@@ -593,6 +595,8 @@ export default function App() {
           <GpuSchedule
             board={board}
             focus={gpuFocus}
+            day={pageStart}
+            onDayChange={setPageStart}
             onBoard={(newBoard) => {
               setBoard(newBoard);
               setError("");

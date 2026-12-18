@@ -394,7 +394,7 @@ def cover_task(conn, task_id, start, end, load_tasks, exclude_id=None):
         what = f"“{task['title']}” would run {fmt_range(*new)} on the Timeline"
         try:
             result = schedule.check_change(load_tasks(conn), task_id, planned_start=new[0], planned_end=new[1],
-                                           resources=schedule_resources(conn))
+                                           resources=schedule_resources(conn), now=current_time())
         except schedule.ScheduleError as err:
             problem = problem or GpuError(f"Not saved. {what}, but: {err}", 409, code="schedule_conflict")
             continue

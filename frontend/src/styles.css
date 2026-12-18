@@ -152,7 +152,8 @@ p {
 
 .work-split>.wt {
   flex: 1 1 0;
-  min-height: 160px;
+  /* The week always fits the Timeline (no vertical scrolling), so keep room for 7 days. */
+  min-height: 320px;
 }
 
 .loading {
@@ -341,7 +342,7 @@ p {
 }
 
 .work-split.has-pool-height>.pool-panel {
-  height: clamp(110px, var(--pool-h), calc(100% - 190px));
+  height: clamp(110px, var(--pool-h), calc(100% - 320px));
 }
 
 .pool-body {

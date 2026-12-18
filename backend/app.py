@@ -1012,7 +1012,8 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
             change["gpu"] = gpu_change
         warnings = []
         if change:
-            result = schedule.check_change(board_tasks, task_id, resources=gpu.schedule_resources(db()), **change)
+            result = schedule.check_change(board_tasks, task_id, resources=gpu.schedule_resources(db()),
+                                           now=gpu.current_time(), **change)
             # New dates or prerequisites can't be saved into a date conflict, and new
             # dates can't be saved into too little GPU time. A new owner or new GPU
             # needs are saved; GPU time problems they reveal come back as warnings

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { parseDateStr, toDateStr } from "./dates.js";
 import {
   createBooking,
   createGpu,
@@ -746,10 +747,16 @@ function ManageGpus({ schedule, onApply, onClose }) {
  * to another time or GPU and stretched at either edge; the booking form's draft
  * block works the same way and is only saved by "Book".
  */
-export default function GpuSchedule({ board, focus, onBoard, onShowTask }) {
+/**
+ * `day` ("YYYY-MM-DD") and `onDayChange` share the shown day with the Timeline;
+ * without them the schedule keeps its own day (today at first).
+ */
+export default function GpuSchedule({ board, focus, onBoard, onShowTask, day: dayProp, onDayChange }) {
   const [schedule, setSchedule] = useState(null);
   const [loadError, setLoadError] = useState("");
-  const [day, setDay] = useState(() => startOfDay(new Date()));
+  const [ownDay, setOwnDay] = useState(() => startOfDay(new Date()));
+  const day = useMemo(() => (dayProp ? parseDateStr(dayProp) : ownDay), [dayProp, ownDay]);
+  const setDay = (d) => (onDayChange ? onDayChange(toDateStr(d)) : setOwnDay(d));
   const [now, setNow] = useState(() => new Date());
   const [selectedId, setSelectedId] = useState(null);
   const [form, setForm] = useState(null);

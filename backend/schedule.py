@@ -22,6 +22,10 @@ Rules
   moving later (the dependents it would break are listed).
 - Warnings only (saving is allowed): a prerequisite is not scheduled yet, and
   one member has open tasks at overlapping times.
+- Planned times are plans for the future (only when the caller passes `now`):
+  a new start can't be before now, and a changed end must be later than now
+  (error "past"). Times that don't change are not checked, so a task that
+  already started can still get a later end.
 - Clearing a task's times is always allowed; dependents get a warning.
 - Work hours (human effort) are validated separately and never decide times.
 
@@ -481,8 +485,27 @@ def apply_change(tasks, task_id, planned_start=KEEP, planned_end=KEEP, prerequis
     return changed
 
 
+def past_issues(old, new, now):
+    """New planned times can't lie in the past. `old` and `new` are the task
+    before and after the change; only a start or end that changes is checked."""
+    if now is None:
+        return []
+    start, end = _range(new)
+    if start is None:
+        return []  # cleared: always allowed
+    old_start, old_end = _range(old)
+    now = now.replace(second=0, microsecond=0)
+    if start != old_start and start < now:
+        return [_issue(ERROR, "past", f"{_title(new)} can't start in the past. It is now {format_time(now)}; "
+                                      "pick a start time from now on.", new["id"])]
+    if end != old_end and end <= now:
+        return [_issue(ERROR, "past", f"{_title(new)} can't end in the past. It is now {format_time(now)}; "
+                                      "pick an end time later than now.", new["id"])]
+    return []
+
+
 def check_change(tasks, task_id, planned_start=KEEP, planned_end=KEEP, prerequisites=KEEP, assignee_id=KEEP,
-                 gpu=KEEP, resources=None):
+                 gpu=KEEP, resources=None, now=None):
     """Check one proposed change: new dates (drag, date edit, clearing dates),
     a new prerequisite list, a new assignee, new GPU needs, or any combination.
 
@@ -490,11 +513,12 @@ def check_change(tasks, task_id, planned_start=KEEP, planned_end=KEEP, prerequis
     there is any error. Raises ScheduleError for invalid input. Cycles are
     checked by the existing dependency code. GPU rules run only with
     `resources`; which errors block saving is the caller's decision (app.py
-    blocks GPU time conflicts only when the dates change).
+    blocks GPU time conflicts only when the dates change). With `now` (a
+    datetime), new planned times before now are errors (past_issues()).
     """
     changed = apply_change(tasks, task_id, planned_start, planned_end, prerequisites, assignee_id, gpu)
     task = changed[task_id]
-    issues = (prerequisite_issues(changed, task) + dependent_issues(changed, task) + overlap_issues(changed, task)
+    issues = (past_issues(tasks[task_id], task, now) + prerequisite_issues(changed, task) + dependent_issues(changed, task) + overlap_issues(changed, task)
               + resource_issues(changed, task, resources))
     errors = [i for i in issues if i["severity"] == ERROR]
     warnings = [i for i in issues if i["severity"] == WARNING]

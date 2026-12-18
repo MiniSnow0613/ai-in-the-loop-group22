@@ -2,9 +2,7 @@
 .wt {
   --wt-axis-w: 76px;
   --wt-col-min: 160px;
-  /* Half-hour rows: 48 a day. A day is --wt-day-h tall. */
-  --wt-slot-h: 4px;
-  --wt-day-h: calc(48 * var(--wt-slot-h));
+  /* The week fills the height it gets: days and half-hour rows are 1fr each (WeekTimeline.jsx). */
   position: relative;
   display: flex;
   flex-direction: column;
@@ -82,13 +80,16 @@
 }
 
 .wt-scroll {
-  overflow: auto;
+  /* No vertical scrolling: the week always fits. Many members scroll sideways. */
+  overflow-x: auto;
+  overflow-y: hidden;
   flex: 1;
+  min-height: 0;
 }
 
 .wt-grid {
   display: grid;
-  grid-template-rows: auto repeat(7, var(--wt-day-h));
+  height: 100%;
   min-width: min-content;
 }
 
@@ -199,8 +200,11 @@
   flex-direction: column;
   justify-content: flex-start;
   align-items: center;
-  padding-top: 8px;
+  padding-top: 4px;
+  min-height: 0;
+  overflow: hidden;
   font-size: 0.78rem;
+  line-height: 1.2;
   color: var(--muted);
   background: var(--panel-primary-axis);
   border-bottom: 1px solid var(--line);
@@ -231,10 +235,9 @@
   opacity: 0.8;
 }
 
-/* Each member column is its own grid: 336 half-hour rows x N lanes for overlaps. */
+/* Each member column is its own grid: half-hour rows (set in WeekTimeline.jsx) x N lanes for overlaps. */
 .wt-column {
   display: grid;
-  grid-template-rows: repeat(336, var(--wt-slot-h));
   column-gap: 4px;
   padding: 0 5px;
   border-left: 1px solid var(--line);
@@ -244,7 +247,8 @@
   border-bottom: 1px solid var(--line);
   margin: 0 -5px;
   /* a faint line every 6 hours, matching the axis labels */
-  background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(12 * var(--wt-slot-h) - 1px), var(--line-faint, rgba(120, 110, 95, 0.12)) calc(12 * var(--wt-slot-h) - 1px), var(--line-faint, rgba(120, 110, 95, 0.12)) calc(12 * var(--wt-slot-h)));
+  background-image: linear-gradient(to bottom, transparent calc(100% - 1px), var(--line-faint, rgba(120, 110, 95, 0.12)) calc(100% - 1px));
+  background-size: 100% 25%;
   transition: background-color 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -325,6 +329,14 @@
 .wt-gpu-band.busy,
 .wt-gpu-legend i.busy {
   background: repeating-linear-gradient(135deg, #d98b86 0 3px, #f3d3cf 3px 6px);
+}
+
+/* Time before now: nothing can be planned to start here. */
+.wt-past {
+  z-index: 0;
+  pointer-events: none;
+  margin: 0 -5px;
+  background: repeating-linear-gradient(135deg, rgba(120, 110, 95, 0.1) 0 6px, rgba(120, 110, 95, 0.04) 6px 12px);
 }
 
 .wt-gpu-wash {

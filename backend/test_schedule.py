@@ -261,3 +261,31 @@ def test_work_hours_value_accepts_positive_numbers(raw, expected):
 def test_work_hours_value_rejects_others(raw):
     with pytest.raises(ScheduleError):
         schedule.work_hours_value(raw)
+
+
+# ---------- no planning in the past ----------
+
+NOW = datetime(2026, 11, 24, 10, 10)
+
+
+def test_new_start_before_now_is_an_error(board):
+    result = check_change(board, "idea", planned_start=t("11-24 09:00"), planned_end=t("11-24 12:00"), now=NOW)
+    assert not result["ok"] and codes(result["errors"]) == ["past"]
+    assert "2026-11-24 10:10" in result["errors"][0]["message"]
+    ok = check_change(board, "idea", planned_start=t("11-24 10:30"), planned_end=t("11-24 12:00"), now=NOW)
+    assert codes(ok["errors"]) == []
+
+
+def test_a_started_task_can_still_get_a_later_end(board):
+    # "report" started 11-24 09:00 (before now); only its end changes.
+    result = check_change(board, "report", planned_start=t("11-24 09:00"), planned_end=t("11-25 18:00"), now=NOW)
+    assert "past" not in codes(result["errors"])
+    early = check_change(board, "report", planned_start=t("11-24 09:00"), planned_end=t("11-24 10:00"), now=NOW)
+    assert codes(early["errors"]) == ["past"]
+
+
+def test_clearing_times_and_other_changes_ignore_now(board):
+    assert "past" not in codes(check_change(board, "data", planned_start=None, planned_end=None, now=NOW)["errors"])
+    assert "past" not in codes(check_change(board, "data", assignee_id="member-b", now=NOW)["errors"])
+    # Without `now` (pure rule checks) the past is not checked.
+    assert check_change(board, "idea", planned_start=t("11-01 09:00"), planned_end=t("11-01 12:00"))["ok"]

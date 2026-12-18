@@ -1,9 +1,9 @@
 // Run with: npm test (from frontend/). Uses Node's built-in test runner.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { layoutMember, MIN_ROWS, overlapGroups, overlaps, WEEK_ROWS } from "./timelineLayout.js";
+import { DAYS, layoutMember, MIN_ROWS, overlapGroups, overlaps, PAGE_ROWS } from "./timelineLayout.js";
 
-const WEEK = "2026-11-23"; // Monday
+const WEEK = "2026-11-23"; // Monday; most layout tests use a 7-day range
 
 /** "11-23 09:00" -> "2026-11-23T09:00". */
 const t = (s) => (s ? `2026-${s.replace(" ", "T")}` : s);
@@ -11,12 +11,12 @@ const task = (id, start, end) => ({ id, plannedStart: t(start), plannedEnd: t(en
 
 /** id -> [colStart, colSpan, slots] for compact assertions. */
 function columns(tasks, week = WEEK) {
-  const { items, slots } = layoutMember(tasks, week);
+  const { items, slots } = layoutMember(tasks, week, 7);
   return Object.fromEntries(items.map((i) => [i.task.id, [i.colStart, i.colSpan, slots]]));
 }
 
 const rows = (tasks) =>
-  Object.fromEntries(layoutMember(tasks, WEEK).items.map((i) => [i.task.id, [i.rowStart, i.rowEnd]]));
+  Object.fromEntries(layoutMember(tasks, WEEK, 7).items.map((i) => [i.task.id, [i.rowStart, i.rowEnd]]));
 
 test("end-exclusive times: back to back is not an overlap", () => {
   assert.equal(overlaps(task("a", "11-27 09:00", "11-27 13:00"), task("b", "11-27 13:00", "11-27 18:00")), false);
@@ -26,7 +26,7 @@ test("end-exclusive times: back to back is not an overlap", () => {
 test("rows are half hours from Monday 00:00", () => {
   // Monday 09:00 is row 18 (1-based 19); 2 days later 18:00 is row 2*48+36.
   assert.deepEqual(rows([task("a", "11-23 09:00", "11-25 18:00")]).a, [19, 133]);
-  assert.equal(WEEK_ROWS, 336);
+  assert.equal(PAGE_ROWS, DAYS * 48);
 });
 
 test("a short task is drawn at least MIN_ROWS tall, also for lanes", () => {
@@ -65,7 +65,7 @@ test("indirect chain: A-B and B-C form one group even though A and C do not over
     task("C", "11-26 00:00", "11-28 00:00"),
   ];
   assert.equal(overlaps(tasks[0], tasks[2]), false);
-  const { items } = layoutMember(tasks, WEEK);
+  const { items } = layoutMember(tasks, WEEK, 7);
   assert.equal(new Set(items.map((i) => i.group)).size, 1);
   const cols = columns(tasks);
   // Two lanes are enough: C reuses A's lane because A ends before C starts.
@@ -112,7 +112,8 @@ test("lane assignment is deterministic, whatever the input order", () => {
 test("rows clip at the week edges", () => {
   const { items } = layoutMember(
     [task("spans", "11-20 09:00", "11-24 00:00"), task("next", "11-29 12:00", "12-02 18:00")],
-    WEEK
+    WEEK,
+    7
   );
   const byId = Object.fromEntries(items.map((i) => [i.task.id, i]));
   assert.deepEqual([byId.spans.rowStart, byId.spans.rowEnd, byId.spans.continuesBefore], [1, 49, true]);
@@ -125,6 +126,13 @@ test("a short task at the end of the week stays inside it", () => {
 });
 
 test("unscheduled tasks are left out", () => {
-  const { items } = layoutMember([task("pool", null, null), task("half", "11-24 09:00", null)], WEEK);
+  const { items } = layoutMember([task("pool", null, null), task("half", "11-24 09:00", null)], WEEK, 7);
   assert.equal(items.length, 0);
+});
+
+test("the default page is a week", () => {
+  assert.equal(DAYS, 7);
+  assert.equal(PAGE_ROWS, 336);
+  // Without a day count, layoutMember lays out the whole week.
+  assert.deepEqual(layoutMember([task("sun", "11-29 12:00", "11-29 18:00")], WEEK).items.map((i) => i.rowEnd), [325]);
 });

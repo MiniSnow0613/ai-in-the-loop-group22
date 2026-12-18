@@ -1,7 +1,8 @@
 /*
- * Card layout for one member's column of the week Timeline (WeekTimeline.jsx).
+ * Card layout for one member's column of the Timeline (WeekTimeline.jsx).
  *
- * Rows are half hours: 48 a day, 336 a week. A card spans the rows from its
+ * The Timeline shows one week a page (DAYS, Monday first), the week of the
+ * day the GPU schedule shows. Rows are half hours: 48 a day, PAGE_ROWS a page. A card spans the rows from its
  * planned start to its planned end ("YYYY-MM-DDTHH:MM", end exclusive), but
  * is drawn at least MIN_ROWS tall so a short task stays readable. Lanes are
  * only for cards whose drawn rows overlap: cards are split into overlap groups
@@ -15,10 +16,10 @@
 import { addDays, dayStart, isScheduled, minutesBetween, SLOT_MINUTES } from "./dates.js";
 import { runMinutes } from "./gpuState.js";
 
-export const DAYS = 7;
+export const DAYS = 7; // days on one Timeline page: a week, Monday first
 export const ROWS_PER_DAY = (24 * 60) / SLOT_MINUTES;
-export const WEEK_ROWS = DAYS * ROWS_PER_DAY;
-export const MIN_ROWS = 12; // 6 hours: room for a title and one status line
+export const PAGE_ROWS = DAYS * ROWS_PER_DAY;
+export const MIN_ROWS = 12; // 6 hours, so a short task stays visible however small the days are
 
 /** End-exclusive time ranges share some time. */
 export const overlaps = (a, b) => a.plannedStart < b.plannedEnd && b.plannedStart < a.plannedEnd;
@@ -74,25 +75,26 @@ export function dropLengthMinutes(task) {
   return run ? Math.ceil(run / 60) * 60 : 24 * 60;
 }
 
-/** Row (0 = Monday 00:00) of a time in the week starting `weekStart`. */
-export const rowOf = (weekStart, time) => minutesBetween(dayStart(weekStart), time) / SLOT_MINUTES;
+/** Row (0 = 00:00 of the first day) of a time on the page starting `pageStart`. */
+export const rowOf = (pageStart, time) => minutesBetween(dayStart(pageStart), time) / SLOT_MINUTES;
 
 /**
- * Layout of one member's tasks for the week starting on `weekStart` (a Monday).
+ * Layout of one member's tasks for the `days` days starting on `pageStart`.
  * Returns { items, slots, maxLanes }; each item has the task, its grid rows
  * (1-based, end exclusive), its lane within its group, its grid column span,
- * and week-boundary flags. Only the visible part of the week decides overlaps.
+ * and page-boundary flags. Only the visible part of the page decides overlaps.
  */
-export function layoutMember(tasks, weekStart) {
-  const from = dayStart(weekStart);
-  const to = dayStart(addDays(weekStart, DAYS));
+export function layoutMember(tasks, pageStart, days = DAYS) {
+  const from = dayStart(pageStart);
+  const to = dayStart(addDays(pageStart, days));
+  const pageRows = days * ROWS_PER_DAY;
   const visible = tasks
     .filter((t) => isScheduled(t) && t.plannedStart < to && t.plannedEnd > from)
     .map((t) => {
-      // Clip to the week, so overlaps outside it don't split cards here.
-      const rowStart = Math.max(0, Math.floor(rowOf(weekStart, t.plannedStart)));
-      const realEnd = Math.min(WEEK_ROWS, Math.ceil(rowOf(weekStart, t.plannedEnd)));
-      const rowEnd = Math.min(WEEK_ROWS, Math.max(realEnd, rowStart + MIN_ROWS));
+      // Clip to the page, so overlaps outside it don't split cards here.
+      const rowStart = Math.max(0, Math.floor(rowOf(pageStart, t.plannedStart)));
+      const realEnd = Math.min(pageRows, Math.ceil(rowOf(pageStart, t.plannedEnd)));
+      const rowEnd = Math.min(pageRows, Math.max(realEnd, rowStart + MIN_ROWS));
       return { task: t, id: t.id, rowStart: Math.min(rowStart, rowEnd - MIN_ROWS), rowEnd, realRows: realEnd - rowStart };
     })
     .sort(compareCards);
