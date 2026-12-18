@@ -100,7 +100,7 @@ def build_empty(path):
 
 def verify(path):
     """Open the database the way the Flask app does and check it is empty and usable."""
-    client = app.create_app(path, gpu_detector=lambda: [], login=False).test_client()
+    client = app.create_app(path, gpu_detector=lambda: []).test_client()
     board = client.get("/api/board")
     schedule = client.get("/api/gpus")
     if board.status_code != 200 or schedule.status_code != 200:

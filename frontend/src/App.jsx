@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createMember, createTask, deleteMember, deleteTask, fetchBoard, fetchGpuSchedule, fetchSession, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
+import { createMember, createTask, deleteMember, deleteTask, fetchBoard, fetchGpuSchedule, requestEstimate, requestGpuEstimate, updateMember, updateTask } from "./api.js";
 import ChatPanel from "./ChatPanel.jsx";
 import GpuSchedule from "./GpuSchedule.jsx";
 import ManageMembers from "./ManageMembers.jsx";
@@ -344,11 +344,6 @@ export default function App() {
   };
   useEffect(() => () => clearTimeout(highlightTimer.current), []);
 
-  const [loginEnabled, setLoginEnabled] = useState(false);
-  useEffect(() => {
-    fetchSession().then((s) => setLoginEnabled(s.loginEnabled)).catch(() => {});
-  }, []);
-
   const handleSetNeedsGpu = (task, needsGpu) => save(task.id, { needsGpu });
 
   // Errors are thrown back to the form so it can show them and stay open.
@@ -504,11 +499,6 @@ export default function App() {
               </button>
             ))}
           </nav>
-          {loginEnabled && (
-            <form method="post" action="/logout" className="logout-form">
-              <button type="submit" className="view-tab">Log out</button>
-            </form>
-          )}
           {loadError && (
             <p className="error" role="alert">
               {loadError}

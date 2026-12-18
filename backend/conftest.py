@@ -26,15 +26,6 @@ def fixed_booking_clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_real_login(monkeypatch, tmp_path):
-    """Ignore the password set on this machine; test_auth.py sets its own."""
-    import auth
-
-    monkeypatch.setattr(auth, "AUTH_PATH", tmp_path / "no_auth.json")
-    monkeypatch.delenv("BOARD_REQUIRE_LOGIN", raising=False)
-
-
-@pytest.fixture(autouse=True)
 def no_ai_keys(monkeypatch):
     """The app reads AI settings only from the env file (a temp file in tests, see
     no_real_env_file), never from os.environ. Drop the provider keys anyway, so a

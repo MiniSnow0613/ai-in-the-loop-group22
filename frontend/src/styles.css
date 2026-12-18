@@ -168,11 +168,6 @@ p {
   padding: 0 2px;
 }
 
-.logout-form {
-  order: 1;
-  margin-left: auto;
-}
-
 .topbar h1 {
   font-family: var(--font-serif);
   font-size: 1.25rem;

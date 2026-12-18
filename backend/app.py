@@ -13,7 +13,6 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, request, send_from_directory
 
 import ai_suggest
-import auth
 import gpu
 import schedule
 from ai_suggest import AiSuggester, SuggestionError
@@ -750,8 +749,7 @@ ENV_FILE_LOCK = threading.Lock()
 
 
 def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_runner=None,
-               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None, gpu_monitor=None,
-               login=True):
+               estimate_backlog=None, backlog_pause=BACKLOG_PAUSE_SECONDS, env_path=None, gpu_monitor=None):
     app = Flask(__name__, static_folder=None)
     # Where the AI settings dialog saves the provider and keys (tests pass a temp file).
     app.config["ENV_PATH"] = str(env_path or LOCAL_ENV_PATH)
@@ -772,9 +770,6 @@ def create_app(db_path=None, suggester=None, gpu_detector=None, gpu_estimate_run
         gpu_monitor = gpu.LocalGpuMonitor() if local_on else gpu.LocalGpuMonitor(query=gpu.no_local_gpus)
     app.config["GPU_MONITOR"] = gpu_monitor
     init_db(app.config["DB_PATH"])
-    # login=False is only for scripts that check a database in-process and never serve it.
-    if login:
-        auth.register_auth(app)
 
     def db():
         if "db" not in g:
