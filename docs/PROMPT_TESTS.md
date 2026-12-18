@@ -26,6 +26,7 @@ For Q cases the script checks that the reply is exactly the expected board answe
 | GPU estimate | G1–G7 | "Needed" right in all 7; 2 hours outside the expected range (G1, G5); 1 reason in the wrong language (G6) |
 | Workload estimate | W1–W6 | 5 OK, 1 difficulty too low |
 | GPU estimate with the team's hardware (2026-12-14) | H1–H4 | Not run yet |
+| Number of tasks, limit 20, output limit 4096 tokens (2026-12-18) | K1–K4 | 4 OK (K3 on a re-run, close to the output limit) |
 
 ## Messages that are not work to plan (`SYSTEM_PROMPT`)
 
@@ -65,6 +66,27 @@ Added when the assistant was scoped down to ML experiments (decision 2026-11-22 
 
 History:
 - 2026-11-29: First run, all 8 OK. This replaces the old known limitation where non-ML work still returned tasks.
+
+## Number of tasks (`SYSTEM_PROMPT`, `MAX_TASKS`)
+
+Added when the limit went from 1–8 to 1–20 tasks (`MAX_TASKS` in `backend/ai_suggest.py`), because a whole project needs more than 8 steps. The prompt now says: when the message asks for a number of tasks, return exactly that many, never more than 20; otherwise fit the number to the size of the work, and do not split a step only to reach a number. A reply with more than 20 tasks is a format error. The server request timeout went from 60 to 120 seconds, because a long reply takes free models a while. Every request now also sets a reply-length limit (`MAX_OUTPUT_TOKENS` = 4096, sent as `max_completion_tokens` to Groq and `max_tokens` to OpenRouter and Gemini); before, Groq stopped `openai/gpt-oss-20b` at 2048 tokens, about half of them thinking. A case passes when the number of tasks is in the expected range and the prerequisites have no cycle (`run_prompt_cases.py` checks both); the titles are read to check that every task is a real step.
+
+| Case | User message | Expected | Observed | Date · model |
+|---|---|---|---|---|
+| K1 | 幫我拆成 12 個任務：收集機械手臂疊杯子的示範資料、清理資料、訓練 policy、評估並寫報告 | exactly 12 tasks, in Chinese | 12 Chinese tasks (定義資料收集協議 → … → 撰寫實驗報告), no cycle. **OK** | 2026-12-18 · Groq openai/gpt-oss-20b |
+| K2 | Split this into 20 tasks: collect driving data in simulation, clean and label it, train the driving policy, tune hyperparameters, evaluate it, and write the report. | 20 tasks (set up simulation → … → generate evaluation report), no cycle. Two labeling tasks are split by label type, otherwise real steps. **OK** | 2026-12-18 · Groq openai/gpt-oss-20b |
+| K3 | 幫我拆成 30 個任務：訓練並評估影像分類模型 | 1st run: not valid JSON. Re-run: 20 tasks, no cycle, `finish_reason: stop`, 4004 of 4096 output tokens (2511 thinking). **OK on re-run**, but close to the limit | 2026-12-18 · Groq openai/gpt-oss-20b |
+| K4 | Plan our whole cup-stacking robot arm project: … (`BIG_PROJECT_EN` in the script) | 10 tasks, one per step named in the message (collect demos → … → analyze failures and write report), no cycle. **OK** | 2026-12-18 · Groq openai/gpt-oss-20b |
+
+Also re-run S6, S7 (short work should still get a few tasks, not many) and N7 after this change.
+
+History:
+- 2026-12-18, branch `feat/more-ai-tasks`, first try with a limit of 50, Groq openai/gpt-oss-20b: S6 (2 tasks: 更新資料集 → 訓練模型), S7 (1 task) and N7 (3 tasks, no website task) still OK, so short work did not get more tasks. K1 (12 tasks) passed on a re-run; K2 (20), K3 (asked 60, expected 50) and K4 failed. About 12 tasks work, but 20 or more come back cut off or as invalid JSON: every task also carries a GPU and work estimate, so the reply gets long, and the model runs out of output before it finishes. Groq's free plan also rate-limits runs closer than a minute apart. Raising the model's output limit was not chosen (each provider has its own parameters and defaults, and the free plans' per-minute token limits stay), and the estimates are kept in the preview, so the limit went down to 20.
+- 2026-12-18, limit 20 with no output limit: K1–K4 all failed (3 invalid JSON, 1 empty). A captured K2 reply had `finish_reason: length` at exactly 2048 completion tokens, 1037 of them thinking: Groq's default output limit, not the number of tasks, was the cause. `MAX_OUTPUT_TOKENS` = 4096 was added to every request.
+- 2026-12-18, limit 20, output limit 4096, Groq openai/gpt-oss-20b, runs a minute apart: K1, K2, K4 OK; K3 failed once with invalid JSON and passed on a re-run using 4004 of 4096 tokens, so asking for more than 20 tasks may still be cut off now and then. S6 (2 tasks), S7 (1 task) and N7 (3 tasks, no website task) still OK. OpenRouter and Gemini were not run in this round.
+- 2026-12-18, the same change on the other providers (S7 and K2 only, to check that they accept `max_tokens`):
+  - Google Gemini `gemini-flash-latest`: S7 OK (2 tasks). K2 timed out at 120 s once, then passed: 20 tasks, `finish_reason: stop`, 2000 output tokens, 57 s.
+  - OpenRouter `openrouter/free`: S7 OK (1 task, served by `nvidia/nemotron-3.5-lightning:free`), so `max_tokens` is accepted. K2 failed: the router picked a reasoning model (`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`) that spent all 4096 tokens thinking and returned an empty answer. `google/gemma-4-31b-it:free` answered every call with HTTP 429 (rate limited). OpenRouter's free models are heavily rate-limited now, so long replies there are not reliable; Groq and Gemini are the providers to use for 20 tasks.
 
 ## Questions about the board's tasks (`SYSTEM_PROMPT`, `board_status_reply`)
 

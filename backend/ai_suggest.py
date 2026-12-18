@@ -53,6 +53,9 @@ class Provider:
     models_url: str = ""   # lists the models this key may use (AI settings dialog)
     model_env: str = ""
     extra_headers: dict = field(default_factory=dict)
+    # Name of the reply-length limit in the request (MAX_OUTPUT_TOKENS). Groq calls
+    # it max_completion_tokens; OpenRouter and Gemini's OpenAI endpoint take max_tokens.
+    max_tokens_param: str = "max_tokens"
 
 
 PROVIDERS = {
@@ -77,6 +80,7 @@ PROVIDERS = {
         key_env="GROQ_API_KEY",
         models_url="https://api.groq.com/openai/v1/models",
         model_env="GROQ_MODEL",
+        max_tokens_param="max_completion_tokens",
     ),
     # Free tier: prompts may be used by Google to improve its products.
     "gemini": Provider(
@@ -127,12 +131,12 @@ def with_model(provider, model):
     """The provider with another model picked in AI settings."""
     return replace(provider, model=model) if model and model != provider.model else provider
 
-MAX_TASKS = 10
+MAX_TASKS = 20          # candidate tasks in one reply, and tasks added from one preview
 MAX_TITLE = 120
 MAX_DESCRIPTION = 500
 MAX_INPUT = 2000         # characters of work description accepted from the user
 MAX_CONTEXT_TASKS = 50    # existing board tasks sent to the model as context
-TIMEOUT_SECONDS = 60
+TIMEOUT_SECONDS = 120     # a reply with many tasks takes free models a while
 MIN_GPU_HOURS = 0.5
 MAX_GPU_HOURS = 336       # 14 days, the longest single GPU booking
 MAX_GPU_REASON = 200
@@ -427,7 +431,10 @@ If the message names any concrete machine learning experiment work, even briefly
 the machine learning experiment work.
 
 Rules for shape 1:
-- Return 1 to 8 tasks.
+- Return 1 to {MAX_TASKS} tasks. If the message asks for a number of tasks, return exactly that
+  many, but never more than {MAX_TASKS}. Otherwise fit the number to the size of the work: a single
+  step gets 1 to 3 tasks, a whole project or a long experiment plan gets more. Every task is one
+  concrete step; do not split a step only to reach a number.
 - "id": a short temporary id that is unique within this reply (T1, T2, ...).
 - "title": at most 80 characters, starting with a verb.
 - "description": one short sentence.
@@ -566,6 +573,11 @@ def _error_detail(body):
         return ""
 
 
+# Longest reply, thinking included. Without it Groq stops openai/gpt-oss-20b at 2048
+# tokens, about half of them thinking, which cut off replies of about 12 tasks or
+# more with their estimates. Kept well under Groq's free per-minute token limit,
+# which counts this number together with the prompt.
+MAX_OUTPUT_TOKENS = 4096
 SUGGEST_TEMPERATURE = 0.2   # task suggestions: a little variety is fine
 ESTIMATE_TEMPERATURE = 0     # estimates: as repeatable as the provider allows
 
@@ -573,7 +585,12 @@ ESTIMATE_TEMPERATURE = 0     # estimates: as repeatable as the provider allows
 def call_chat(provider, messages, api_key, urlopen=urllib.request.urlopen, timeout=TIMEOUT_SECONDS,
               temperature=SUGGEST_TEMPERATURE):
     """POST to the provider's chat completions endpoint and return the reply text."""
-    payload = json.dumps({"model": provider.model, "messages": messages, "temperature": temperature}).encode("utf-8")
+    payload = json.dumps({
+        "model": provider.model,
+        "messages": messages,
+        "temperature": temperature,
+        provider.max_tokens_param: MAX_OUTPUT_TOKENS,
+    }).encode("utf-8")
     req = urllib.request.Request(
         provider.url,
         data=payload,
@@ -917,7 +934,7 @@ def validate_batch(tasks, existing_titles):
     return problems
 
 
-MAX_PREVIEW_TASKS = 50  # a preview the user extended with "+ Add a task"
+MAX_PREVIEW_TASKS = MAX_TASKS + 20  # a preview the user extended with "+ Add a task"
 
 
 def select_batch(items, selected, existing_titles, error=_bad_format):

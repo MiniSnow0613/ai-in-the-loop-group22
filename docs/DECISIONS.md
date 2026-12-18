@@ -103,3 +103,8 @@
 ## 2026-12-18 — Transfer code steward
 **What:** Handed over the code steward role from YinXuan1223 to wachsu.
 **Why:** Routine role rotation / workload balancing.
+
+## 2026-12-18 — AI Assistant suggests up to 20 tasks
+**What:** The AI Assistant returns 1 to 20 tasks (was 8). If the message asks for a number, it returns that many, up to 20.
+**Why:** A whole ML project needs more than 8 steps. Every model request now also sets a reply-length limit of 4096 tokens, because Groq's default of 2048 cut off replies of about 12 tasks or more.
+**Alternative rejected:** A limit of 50 (free models cut off or rate-limit replies that long), and leaving the GPU and work estimates out of the preview to shorten replies (the estimates are a key feature).

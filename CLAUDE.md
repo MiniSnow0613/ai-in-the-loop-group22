@@ -35,7 +35,7 @@ the Task Pool.
 
 The prompt sent to the model is `SYSTEM_PROMPT` in [`backend/ai_suggest.py`](backend/ai_suggest.py). The function `build_messages()` adds the user's work description and existing board task context.
 
-The prompt requests JSON with 1–8 candidate tasks. Each task has an `id`, `title`, `description`, and `prerequisites`. Prerequisite IDs must refer to another candidate or an existing board task. Titles and descriptions should use the same language as the user's work description.
+The prompt requests JSON with 1–20 candidate tasks (`MAX_TASKS`). When the user's message asks for a number of tasks the model returns that many, never more than 20; otherwise it fits the number to the size of the work. A reply with more than `MAX_TASKS` tasks is a format error, and at most `MAX_TASKS` tasks can be added from one preview (the preview itself may hold `MAX_PREVIEW_TASKS`, so the user can still add tasks by hand). Every model request sets a reply-length limit, `MAX_OUTPUT_TOKENS` (sent as `max_completion_tokens` to Groq, `max_tokens` to the others); without it Groq cuts off long replies at 2048 tokens. Each task has an `id`, `title`, `description`, and `prerequisites`. Prerequisite IDs must refer to another candidate or an existing board task. Titles and descriptions should use the same language as the user's work description.
 
 The assistant only plans machine learning experiment work (data, training, evaluation, and similar steps). When the message gets no tasks, the model returns `{"tasks": [], "reason": ...}` instead of inventing tasks:
 
