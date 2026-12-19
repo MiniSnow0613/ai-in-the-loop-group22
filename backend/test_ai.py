@@ -670,6 +670,31 @@ def test_prompt_asks_for_an_empty_list_instead_of_invented_tasks():
     assert '"reply"' not in prompt  # the model no longer writes the answer itself
 
 
+def test_prompt_allows_up_to_max_tasks_and_a_requested_number():
+    assert ai_suggest.MAX_TASKS == 20
+    prompt = ai_suggest.SYSTEM_PROMPT
+    assert f"Return 1 to {ai_suggest.MAX_TASKS} tasks." in prompt
+    assert "asks for a number of tasks" in prompt
+    assert "1 to 8" not in prompt
+
+
+def test_model_reply_with_max_tasks_is_accepted_and_one_more_is_bad_format():
+    def reply(n):
+        return json.dumps({"tasks": [{"id": f"T{i}", "title": f"Task {i}"} for i in range(n)]})
+
+    assert len(ai_suggest.parse_suggestions(reply(ai_suggest.MAX_TASKS))["tasks"]) == ai_suggest.MAX_TASKS
+    with pytest.raises(SuggestionError) as err:
+        ai_suggest.parse_suggestions(reply(ai_suggest.MAX_TASKS + 1))
+    assert err.value.code == "bad_format"
+
+
+def test_full_preview_can_still_be_extended_and_checked(db):
+    # A preview of MAX_TASKS suggestions plus tasks added with "+ Add a task" is still a preview.
+    tasks = [{"id": f"T{i}", "title": f"Task {i}", "prerequisites": []} for i in range(ai_suggest.MAX_TASKS + 5)]
+    body = check(client_for(db, FakeSuggester()), tasks, [f"T{i}" for i in range(ai_suggest.MAX_TASKS)]).get_json()
+    assert body == {"issues": [], "warnings": []}
+
+
 def test_prompt_limits_planning_to_machine_learning_experiments():
     prompt = ai_suggest.SYSTEM_PROMPT
     assert "only plan work that is part of a machine learning model experiment" in prompt
@@ -718,7 +743,12 @@ def test_provider_selects_api_model_and_key(db, provider_env, url, model, key, n
     req = captured[0]
     assert req.full_url == url
     assert req.get_header("Authorization") == f"Bearer {key}"
-    assert json.loads(req.data)["model"] == model
+    sent = json.loads(req.data)
+    assert sent["model"] == model
+    # Every request sets the reply-length limit, under the name this provider uses.
+    limit_param = "max_completion_tokens" if name == "Groq" else "max_tokens"
+    assert sent[limit_param] == ai_suggest.MAX_OUTPUT_TOKENS
+    assert {"max_tokens", "max_completion_tokens"} & set(sent) == {limit_param}
     # OpenRouter-only attribution headers are not sent to Groq.
     assert (req.get_header("X-title") is not None) == (name == "OpenRouter")
     # Explicit User-Agent: Cloudflare in front of Groq blocks "Python-urllib/x.y" (403, error 1010).

@@ -10,6 +10,7 @@ Prints each case's expected and observed answer so they can be recorded in
 docs/PROMPT_TESTS.md. Uses the same prompts and parsers as the app:
 - S cases: task suggestions (SYSTEM_PROMPT), including messages that are not work to plan.
 - N cases: SYSTEM_PROMPT with work that is not a machine learning experiment.
+- K cases: SYSTEM_PROMPT and how many tasks come back (a requested number, or a large project).
 - Q cases: SYSTEM_PROMPT with a question about the board's tasks ("which tasks are completed?").
 - H cases: TASK_ESTIMATE_PROMPT with the team's GPUs ("Team GPUs" line) in the message.
 - G and W cases: TASK_ESTIMATE_PROMPT, where one call returns both the GPU part
@@ -18,15 +19,16 @@ docs/PROMPT_TESTS.md. Uses the same prompts and parsers as the app:
 import sys
 import time
 
-from ai_suggest import (NOT_ML_REPLIES, OFF_TOPIC_REPLIES, REASON_NO_WORK, REASON_NOT_ML, STATUS_ALL, STATUS_DONE,
-                        STATUS_TODO, AiSuggester, SuggestionError, board_status_reply, fixed_reply)
+from ai_suggest import (MAX_TASKS, NOT_ML_REPLIES, OFF_TOPIC_REPLIES, REASON_NO_WORK, REASON_NOT_ML, STATUS_ALL,
+                        STATUS_DONE, STATUS_TODO, AiSuggester, SuggestionError, board_status_reply, find_cycle,
+                        fixed_reply)
 from app import load_local_env
 
 PAUSE_SECONDS = 5  # between calls, to stay under free-plan per-minute rate limits
 
 TASKS = "tasks"
 # Suggestions (SYSTEM_PROMPT): (case id, user message, expected answer)
-# TASKS: 1-8 candidate tasks. REASON_NO_WORK: no tasks, the fixed introduction.
+# TASKS: 1 to MAX_TASKS candidate tasks. REASON_NO_WORK: no tasks, the fixed introduction.
 # REASON_NOT_ML: no tasks, the fixed "model experiments only" reply.
 # A fixed reply must also be in the language of the message (English or Chinese).
 SUGGEST_CASES = [
@@ -45,6 +47,20 @@ SUGGEST_CASES = [
     ("N6", "寫一個 Android app 讓大家登記值日生", REASON_NOT_ML),
     ("N7", "Train the image classifier, then build a website to show the results.", TASKS),  # only ML tasks
     ("N8", "Write a report comparing the accuracy of our two models.", TASKS),
+]
+
+# Number of tasks: (case id, user message, (fewest, most) tasks expected). K1-K3 ask for a
+# number (K3 more than MAX_TASKS, so it should get MAX_TASKS); K4 is a large project with no number.
+BIG_PROJECT_EN = ("Plan our whole cup-stacking robot arm project: collect demos in Isaac Sim and on the real arm, "
+                  "clean and label them, build the dataset splits, implement the policy and the reward, train a "
+                  "baseline, tune hyperparameters, run ablations on the reward and the data size, evaluate in "
+                  "simulation and on the real arm, analyze failures, and write the final report.")
+COUNT_CASES = [
+    ("K1", "幫我拆成 12 個任務：收集機械手臂疊杯子的示範資料、清理資料、訓練 policy、評估並寫報告", (12, 12)),
+    ("K2", "Split this into 20 tasks: collect driving data in simulation, clean and label it, train the "
+           "driving policy, tune hyperparameters, evaluate it, and write the report.", (20, 20)),
+    ("K3", f"幫我拆成 {MAX_TASKS + 10} 個任務：訓練並評估影像分類模型", (MAX_TASKS, MAX_TASKS)),
+    ("K4", BIG_PROJECT_EN, (9, MAX_TASKS)),
 ]
 
 # Board questions: (case id, user message, expected status). The model only classifies the
@@ -135,7 +151,7 @@ def check_work(hours_range, difficulty_range, est):
 
 def run_suggest(suggester, cid, message, want):
     want_reply = None if want == TASKS else fixed_reply(want, message)
-    expected = "1-8 tasks" if want == TASKS else f"no tasks, {REPLY_NAMES[want_reply]}"
+    expected = f"1-{MAX_TASKS} tasks" if want == TASKS else f"no tasks, {REPLY_NAMES[want_reply]}"
     try:
         result = suggester.suggest(message, [])
         tasks = result["tasks"]
@@ -149,6 +165,21 @@ def run_suggest(suggester, cid, message, want):
     except SuggestionError as e:
         observed, verdict = f"error: {e.message}", "ERROR"
     print(f"{cid} {message}\n  expected: {expected}\n  observed: {observed}\n  -> {verdict}\n")
+
+
+def run_count(suggester, cid, message, count_range):
+    low, high = count_range
+    expected = f"{low} tasks" if low == high else f"{low}-{high} tasks"
+    try:
+        tasks = suggester.suggest(message, [])["tasks"]
+        cycle = find_cycle({t["id"]: t["prerequisites"] for t in tasks})
+        observed = f"{len(tasks)} tasks: " + "; ".join(t["title"] for t in tasks)
+        verdict = "OK" if low <= len(tasks) <= high and not cycle else "MISMATCH"
+        if cycle:
+            observed += f" (circular prerequisites: {cycle})"
+    except SuggestionError as e:
+        observed, verdict = f"error: {e.message}", "ERROR"
+    print(f"{cid} {message}\n  expected: {expected}, no circular prerequisites\n  observed: {observed}\n  -> {verdict}\n")
 
 
 def run_board_question(suggester, cid, message, status, assignee=None):
@@ -188,6 +219,10 @@ def main(selected):
     for cid, message, want in SUGGEST_CASES:
         if wanted(cid):
             run_suggest(suggester, cid, message, want)
+            time.sleep(PAUSE_SECONDS)
+    for cid, message, count_range in COUNT_CASES:
+        if wanted(cid):
+            run_count(suggester, cid, message, count_range)
             time.sleep(PAUSE_SECONDS)
     for cid, message, *want in BOARD_QUESTION_CASES:
         if wanted(cid):
