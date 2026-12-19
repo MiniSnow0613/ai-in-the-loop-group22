@@ -27,7 +27,8 @@ import "./WeekTimeline.css";
  * days more room, a bigger one less.
  * A task appears when it has an assignee and planned times (plannedStart /
  * plannedEnd, "YYYY-MM-DDTHH:MM", end exclusive) that touch the visible days.
- * Time before now is shaded: tasks can't be planned there (the backend checks).
+ * Time before now is shaded: open tasks can't be planned there, completed
+ * ones can (the backend checks).
  * Tasks without times belong in the Task Pool, which is not part of this component.
  *
  * Interactions (the component only reports intent; the caller saves and the
@@ -523,13 +524,14 @@ export default function WeekTimeline({
     return [a + 1, b + 1];
   };
   const nowRows = now >= weekFrom && now < weekTo ? Math.floor(rowOf(start, now)) + 1 : null;
-  // Past time on this page (shaded; nothing can be planned to start there).
+  // Past time on this page (shaded; open tasks can't be planned to start there).
   const pastRows = now > weekFrom ? rowsOf(weekFrom, now < weekTo ? now : weekTo) : null;
   const preview = over && rowsOf(over.start, addMinutes(over.start, over.minutes));
-  const previewPast = Boolean(over) && over.start < now;
   // The preview looks like the card it will become (its state colour).
   const draggedTask = original.get(dragTaskId);
   const dragKind = draggedTask ? cardKind(draggedTask) : "";
+  // A completed task is a record, not a plan: it may go on past times (backend past_issues()).
+  const previewPast = Boolean(over) && over.start < now && draggedTask?.status !== "done";
   // Free GPU time: for any GPU on the day axis, and for the GPUs the moved or
   // resized task can use across the columns.
   const axisBands = useMemo(

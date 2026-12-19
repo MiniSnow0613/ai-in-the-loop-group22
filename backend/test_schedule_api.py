@@ -338,3 +338,26 @@ def test_a_task_can_not_be_dropped_into_the_past(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu, "current_time", lambda: datetime(2026, 11, 24, 12, 0))
     assert patch(client, tid, plannedEnd="2026-11-24T18:00").status_code == 200
     assert patch(client, tid, plannedEnd="2026-11-24T12:00").status_code == 409
+
+
+def test_a_completed_task_can_be_put_on_past_times(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    import gpu
+
+    monkeypatch.setattr(gpu, "current_time", lambda: datetime(2026, 11, 24, 10, 10))
+    client = make(tmp_path)
+    tid = add(client, "Collect data")
+    assert patch(client, tid, assigneeId="member-a", plannedStart="2026-11-25T09:00",
+                 plannedEnd="2026-11-25T12:00").status_code == 200
+    # Still open: a plan, so it can't move into the past.
+    assert patch(client, tid, plannedStart="2026-11-23T09:00", plannedEnd="2026-11-23T12:00").status_code == 409
+    # Completed: a record of work done, so it can go on the time it really took.
+    assert patch(client, tid, status="done").status_code == 200
+    assert patch(client, tid, plannedStart="2026-11-23T09:00", plannedEnd="2026-11-23T12:00").status_code == 200
+    t = stored(client, tid)
+    assert (t["plannedStart"], t["plannedEnd"]) == ("2026-11-23T09:00", "2026-11-23T12:00")
+    assert patch(client, tid, plannedEnd="2026-11-23T15:00").status_code == 200
+    # Reopened, it is a plan again: its past times stay, but it can't move to other past times.
+    assert patch(client, tid, status="todo").status_code == 200
+    assert patch(client, tid, plannedStart="2026-11-22T09:00", plannedEnd="2026-11-22T12:00").status_code == 409
