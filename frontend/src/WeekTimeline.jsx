@@ -7,6 +7,7 @@ import {
   dayStart,
   formatPlanned,
   formatTime,
+  minutesBetween,
   monthDay,
   parseDateStr,
   startOfWeek,
@@ -35,15 +36,26 @@ import "./WeekTimeline.css";
  *   memberId, start), start snapped to the hour. A Timeline card keeps the
  *   point where it was grabbed under the pointer; a preview shows where it lands.
  * - drag a card's top / bottom edge -> live preview snapped to the hour, then
- *   onResizeTask(taskId, start, end) once on release (Escape cancels)
+ *   onResizeTask(taskId, start, end) once on release (Escape cancels). The
+ *   resize starts only after the pointer moves a few pixels; a plain click on
+ *   an edge selects the card. Handles shrink on low cards, and the lowest
+ *   cards only have the bottom one, so their middle stays clickable.
  */
 
 const SNAP_MINUTES = 60; // drops and edge drags land on whole hours
 const MIN_LENGTH_MINUTES = 60; // shortest task an edge drag makes
+const RESIZE_THRESHOLD_PX = 5; // pointer travel before an edge press becomes a resize
+const HANDLE_MAX_PX = 7; // edge handle height on cards with room
+const HANDLE_MIN_PX = 3;
+const HANDLE_SHARE = 0.2; // each handle takes at most this share of a low card
+const BAR_CARD_PX = 20; // lower cards (a short task, drawn at its real time) are a bar without text,
+// with only the end handle, so the rest of the bar still moves the card
+const LABEL_ROOM_PX = 28; // a drop preview closer than this to the top of the week shows its time below it
 const FULL_CARD_PX = 120; // room for the time, workload, state and issue lines
 const TWO_LINE_TITLE_PX = 64; // lower cards clamp the title to one line
 const GUIDE_HOURS = [6, 12, 18]; // hour labels on the day axis
 const GUIDE_MIN_DAY_PX = 72; // days lower than this hide the hour labels
+const GUIDE_BELOW_DATE_PX = 42; // an hour label this close to the top of its day would cover the day name and date
 const COLUMN_MIN_PX = 160; // one lane
 const LANE_MIN_PX = 88; // per lane of the widest overlap group; the Timeline scrolls sideways instead
 export const DRAG_TYPE = "text/plain"; // same as the Task Pool cards
@@ -88,6 +100,10 @@ function ScheduledCard({ item, issues, gpu, slotPx, selected, highlighted, resiz
   const compact = height < FULL_CARD_PX;
   const tiny = height < TWO_LINE_TITLE_PX;
   const issueCount = shownIssues(issues).length;
+  // Edge handles shrink with the card so a low card keeps a clickable middle.
+  const handlePx = Math.max(HANDLE_MIN_PX, Math.min(HANDLE_MAX_PX, Math.round(height * HANDLE_SHARE)));
+  const bar = height < BAR_CARD_PX;
+  const showStartHandle = canResize.start && (resizing || !bar);
 
   return (
     <button
@@ -97,12 +113,17 @@ function ScheduledCard({ item, issues, gpu, slotPx, selected, highlighted, resiz
         kind,
         compact ? "compact" : "full",
         tiny ? "tiny" : "",
+        bar ? "bar" : "",
         level ? `has-${level}` : "",
         selected ? "selected" : "",
         highlighted ? "highlight" : "",
         resizing ? "resizing" : "",
       ].join(" ")}
-      style={{ gridRow: `${item.rowStart} / ${item.rowEnd}`, gridColumn: `${item.colStart} / span ${item.colSpan}` }}
+      style={{
+        gridRow: `${item.rowStart} / ${item.rowEnd}`,
+        gridColumn: `${item.colStart} / span ${item.colSpan}`,
+        "--wt-handle-px": `${handlePx}px`,
+      }}
       draggable={!resizing}
       data-task-id={task.id}
       aria-haspopup="dialog"
@@ -124,7 +145,7 @@ function ScheduledCard({ item, issues, gpu, slotPx, selected, highlighted, resiz
         onSelect?.(task.id, e.currentTarget.getBoundingClientRect());
       }}
     >
-      {canResize.start && (
+      {showStartHandle && (
         <span
           className="wt-handle start"
           aria-hidden="true"
@@ -133,9 +154,12 @@ function ScheduledCard({ item, issues, gpu, slotPx, selected, highlighted, resiz
         />
       )}
       {!compact && item.continuesBefore && <span className="wt-continues">↑ from {formatTime(task.plannedStart)}</span>}
-      <span className="wt-card-title">{task.title}</span>
+      {!bar && <span className="wt-card-title">{task.title}</span>}
 
-      {resizing ? (
+      {bar ? (
+        // No room for text: the title is in the tooltip, and a resize shows its time beside the bar.
+        resizing && <span className="wt-resize-label floating">{range}</span>
+      ) : resizing ? (
         <span className="wt-resize-label">{range}</span>
       ) : compact ? (
         <>
@@ -312,7 +336,7 @@ export default function WeekTimeline({
   const [over, setOver] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [dragTaskId, setDragTaskId] = useState(null);
-  // Edge resize in progress: { taskId, edge, origStart, origEnd, start, end }.
+  // Edge resize in progress: { taskId, edge, start, end }.
   const [resize, setResize] = useState(null);
   const [graphOpen, setGraphOpen] = useState(false);
   const guards = { resizePressed: useRef(false), suppressClick: useRef(false) };
@@ -405,10 +429,22 @@ export default function WeekTimeline({
     guards.resizePressed.current = true;
     const orig = { start: task.plannedStart, end: task.plannedEnd };
     let current = { ...orig };
-    setResize({ taskId: task.id, edge, ...orig });
+    // The resize begins only once the pointer has moved a few pixels, so a
+    // click on the edge of a card still selects it instead of nudging a time.
+    const startY = e.clientY;
+    let active = false;
+    // The edge moves by as much time as the pointer does, so pressing a few
+    // pixels off the exact edge doesn't change the time by itself.
+    const pressedAt = timeAt(column, startY, "round");
 
     const move = (ev) => {
-      const time = timeAt(column, ev.clientY, "round"); // may leave the page
+      if (!active) {
+        if (Math.abs(ev.clientY - startY) < RESIZE_THRESHOLD_PX) return;
+        active = true;
+        setResize({ taskId: task.id, edge, ...orig });
+      }
+      const shift = minutesBetween(pressedAt, timeAt(column, ev.clientY, "round")); // may leave the page
+      const time = addMinutes(edge === "start" ? orig.start : orig.end, shift);
       const latestStart = addMinutes(orig.end, -MIN_LENGTH_MINUTES);
       const earliestEnd = addMinutes(orig.start, MIN_LENGTH_MINUTES);
       current =
@@ -420,6 +456,7 @@ export default function WeekTimeline({
     const finish = (commit) => {
       cleanup();
       guards.resizePressed.current = false;
+      if (!active) return; // a plain click: let it select the card
       guards.suppressClick.current = true;
       setTimeout(() => (guards.suppressClick.current = false), 0);
       setResize(null);
@@ -490,6 +527,9 @@ export default function WeekTimeline({
   const pastRows = now > weekFrom ? rowsOf(weekFrom, now < weekTo ? now : weekTo) : null;
   const preview = over && rowsOf(over.start, addMinutes(over.start, over.minutes));
   const previewPast = Boolean(over) && over.start < now;
+  // The preview looks like the card it will become (its state colour).
+  const draggedTask = original.get(dragTaskId);
+  const dragKind = draggedTask ? cardKind(draggedTask) : "";
   // Free GPU time: for any GPU on the day axis, and for the GPUs the moved or
   // resized task can use across the columns.
   const axisBands = useMemo(
@@ -615,7 +655,7 @@ export default function WeekTimeline({
             >
               <span className="wt-dayname">{dayName(d)}</span>
               <span>{monthDay(d)}</span>
-              {slotPx * ROWS_PER_DAY >= GUIDE_MIN_DAY_PX && GUIDE_HOURS.map((h) => (
+              {slotPx * ROWS_PER_DAY >= GUIDE_MIN_DAY_PX && GUIDE_HOURS.filter((h) => (h / 24) * slotPx * ROWS_PER_DAY >= GUIDE_BELOW_DATE_PX).map((h) => (
                 <span key={h} className="wt-hour" style={{ top: `${(h / 24) * 100}%` }} aria-hidden="true">
                   {String(h).padStart(2, "0")}:00
                 </span>
@@ -650,7 +690,7 @@ export default function WeekTimeline({
                 {dates.map((d, ri) => (
                   <div
                     key={d}
-                    className={`wt-cell ${d === today ? "today" : ""} ${over?.memberId === m.id ? "over" : ""}`}
+                    className={`wt-cell ${d === today ? "today" : ""}`}
                     style={{ gridRow: `${ri * ROWS_PER_DAY + 1} / span ${ROWS_PER_DAY}`, gridColumn: "1 / -1" }}
                     data-member={m.id}
                     data-date={d}
@@ -684,12 +724,19 @@ export default function WeekTimeline({
                 )}
                 {preview && over.memberId === m.id && (
                   <div
-                    className={`wt-drop-preview ${verdict ? (verdict.ok ? "gpu-ok" : "gpu-bad") : ""}`}
+                    className={[
+                      "wt-drop-preview",
+                      dragKind,
+                      verdict ? (verdict.ok ? "gpu-ok" : "gpu-bad") : "",
+                      (preview[0] - 1) * slotPx < LABEL_ROOM_PX ? "label-below" : "",
+                    ].join(" ")}
                     style={{ gridRow: `${preview[0]} / ${preview[1]}`, gridColumn: "1 / -1" }}
                     aria-hidden="true"
                   >
-                    {formatPlanned(over.start, addMinutes(over.start, over.minutes))}
-                    {verdict && <span className="wt-drop-gpu">{verdict.text}</span>}
+                    <span className="wt-drop-label">
+                      {dayName(over.start)} {formatPlanned(over.start, addMinutes(over.start, over.minutes))}
+                      {verdict && <span className="wt-drop-gpu">{verdict.text}</span>}
+                    </span>
                   </div>
                 )}
                 {items.map((item) => {

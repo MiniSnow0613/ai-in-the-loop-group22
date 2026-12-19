@@ -2446,6 +2446,11 @@ dialog.ai-settings { width: min(460px, calc(100vw - 24px)); }
     gap: 12px;
   }
 
+  /* The page scrolls here, so the Timeline is as tall as its week (WeekTimeline.css). */
+  .work-split>.wt {
+    flex: none;
+  }
+
   .work-split.has-pool-height>.pool-panel {
     height: auto;
   }

@@ -1,7 +1,7 @@
 // Run with: npm test (from frontend/). Uses Node's built-in test runner.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DAYS, layoutMember, MIN_ROWS, overlapGroups, overlaps, PAGE_ROWS } from "./timelineLayout.js";
+import { DAYS, layoutMember, overlapGroups, overlaps, PAGE_ROWS } from "./timelineLayout.js";
 
 const WEEK = "2026-11-23"; // Monday; most layout tests use a 7-day range
 
@@ -29,12 +29,13 @@ test("rows are half hours from Monday 00:00", () => {
   assert.equal(PAGE_ROWS, DAYS * 48);
 });
 
-test("a short task is drawn at least MIN_ROWS tall, also for lanes", () => {
-  const r = rows([task("short", "11-24 09:00", "11-24 10:00")]);
-  assert.deepEqual(r.short, [67, 67 + MIN_ROWS]);
-  // 10:00-12:00 does not overlap 09:00-10:00 in time, but overlaps its drawn card.
+test("a short task is drawn at its real time, and lanes follow the real time", () => {
+  const r = rows([task("short", "11-24 09:00", "11-24 10:00"), task("half", "11-24 12:00", "11-24 12:30")]);
+  assert.deepEqual(r.short, [67, 69]);
+  assert.deepEqual(r.half, [73, 74]);
+  // 10:00-12:00 starts when 09:00-10:00 ends: no overlap, so both get the full width.
   const cols = columns([task("short", "11-24 09:00", "11-24 10:00"), task("next", "11-24 10:00", "11-24 12:00")]);
-  assert.deepEqual([cols.short, cols.next], [[1, 1, 2], [2, 1, 2]]);
+  assert.deepEqual([cols.short, cols.next], [[1, 1, 1], [1, 1, 1]]);
 });
 
 test("a task that overlaps nothing gets the full width", () => {
@@ -122,7 +123,7 @@ test("rows clip at the week edges", () => {
 
 test("a short task at the end of the week stays inside it", () => {
   const r = rows([task("late", "11-29 23:00", "11-30 00:00")]);
-  assert.deepEqual(r.late, [337 - MIN_ROWS, 337]);
+  assert.deepEqual(r.late, [335, 337]);
 });
 
 test("unscheduled tasks are left out", () => {
