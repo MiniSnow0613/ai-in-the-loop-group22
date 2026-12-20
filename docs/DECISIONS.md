@@ -129,3 +129,7 @@
 **What:** The "no planning in the past" rule now applies only to open tasks. A task already marked completed can be moved or resized onto past times, so it can show when the work really happened. Mark it completed first, then move it.
 **Why:** A completed task is a record of work done, not a plan. Blocking it from the past meant a task finished yesterday, or earlier than planned, could not show its real time.
 **Alternative rejected:** Dropping the past rule for all tasks. Open tasks are plans, and a plan that starts in the past is a mistake the board should catch.
+
+## 2026-12-21 — The AI key can also be written in backend/.env by hand (changes the 2026-12-11 decision)
+**What:** Besides the AI settings dialog, the host can copy `backend/env.example` to `backend/.env`, fill in the key and restart the server. `backend/.env` is still the only place the server reads the provider, model and keys from; variables set in the shell are still ignored.
+**Why:** New engineers following the README can set up AI without opening the web page first, and `env.example` lists every setting in one place.
