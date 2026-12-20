@@ -80,7 +80,8 @@
 }
 
 .wt-scroll {
-  /* No vertical scrolling: the week always fits. Many members scroll sideways. */
+  /* No vertical scrolling: the week always fits (in narrow windows the page
+     scrolls instead). Many members scroll sideways. */
   overflow-x: auto;
   overflow-y: hidden;
   flex: 1;
@@ -91,6 +92,19 @@
   display: grid;
   height: 100%;
   min-width: min-content;
+}
+
+/* Narrow windows stack the panels and the whole page scrolls (styles.css), so
+   there is no fixed height to fill: the week gets its own height instead,
+   about 90px a day, and the page scrolls to it. */
+@media (max-width: 900px) {
+  .wt-scroll {
+    flex: none;
+  }
+
+  .wt-grid {
+    height: 700px;
+  }
 }
 
 .wt-corner,
@@ -256,49 +270,72 @@
   background-color: var(--accent-soft);
 }
 
-.wt.is-dragging .wt-cell {
-  background-color: var(--accent-drop);
-}
-
-.wt.is-dragging .wt-cell.today {
-  background-color: var(--accent-soft);
-}
-
-.wt.is-dragging .wt-cell.over {
-  background-color: var(--accent-drop);
-}
-
 /* Where a dragged card would land (snapped to the hour). */
+/* It looks like the card it will become (a see-through card in the task's state
+   colour); its time floats above it, so it stays readable however short the task. */
 .wt-drop-preview {
-  z-index: 2;
+  --drop-edge: var(--dot-waiting);
+  position: relative;
+  z-index: 4;
   pointer-events: none;
-  margin: 0 -2px;
-  border: 2px dashed var(--accent);
+  min-height: 6px;
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--drop-edge);
   border-radius: var(--radius);
-  background: var(--accent-over);
-  color: var(--accent);
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 2px 6px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  background: var(--card-bg);
+  opacity: 0.85;
+  box-shadow: var(--shadow-card);
 }
 
+.wt-drop-preview.ready {
+  --drop-edge: var(--state-ready);
+}
+
+.wt-drop-preview.done {
+  --drop-edge: var(--state-done);
+}
+
+/* GPU time: the edge and the label say whether the GPUs are free. */
 .wt-drop-preview.gpu-ok {
-  border-color: var(--state-done);
-  color: var(--state-done);
-  background: rgba(39, 115, 73, 0.2);
+  --drop-edge: var(--state-done);
 }
 
 .wt-drop-preview.gpu-bad {
-  border-color: var(--dot-done);
-  color: var(--danger-text);
-  background: rgba(186, 52, 55, 0.16);
+  --drop-edge: var(--dot-done);
+  background: #fbeeee;
+}
+
+.wt-drop-label {
+  position: absolute;
+  left: -4px;
+  bottom: calc(100% + 4px);
+  padding: 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-card);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.wt-drop-preview.label-below .wt-drop-label {
+  bottom: auto;
+  top: calc(100% + 4px);
 }
 
 .wt-drop-gpu {
   display: block;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--state-done);
+}
+
+.wt-drop-preview.gpu-bad .wt-drop-gpu {
+  color: var(--danger-text);
 }
 
 /* Free GPU time (gpuAvailability.js): a strip on the day axis, and across the
@@ -560,6 +597,34 @@
   padding-bottom: 3px;
 }
 
+/* A short task is drawn at its real time: a bar too low for text (BAR_CARD_PX
+   in WeekTimeline.jsx). It starts exactly at its start; the few-pixel minimum
+   only keeps a very short task visible. */
+.wt-card.bar {
+  margin: 0;
+  padding: 0;
+  min-height: 6px;
+  border-top-width: 0;
+  border-bottom-width: 0;
+}
+
+/* While a bar is resized, its time shows beside it. */
+.wt-card.bar.resizing {
+  overflow: visible;
+}
+
+.wt-resize-label.floating {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+}
+
 /* Compact (a short card): title + one status line. */
 .wt-compact-line {
   display: flex;
@@ -608,7 +673,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  height: 7px;
+  height: var(--wt-handle-px, 7px);
   z-index: 2;
   cursor: ns-resize;
   touch-action: none;

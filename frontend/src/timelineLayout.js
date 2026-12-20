@@ -3,8 +3,9 @@
  *
  * The Timeline shows one week a page (DAYS, Monday first), the week of the
  * day the GPU schedule shows. Rows are half hours: 48 a day, PAGE_ROWS a page. A card spans the rows from its
- * planned start to its planned end ("YYYY-MM-DDTHH:MM", end exclusive), but
- * is drawn at least MIN_ROWS tall so a short task stays readable. Lanes are
+ * planned start to its planned end ("YYYY-MM-DDTHH:MM", end exclusive), so
+ * its height on screen is its real time (a very short task is a thin bar, see
+ * WeekTimeline.jsx). Lanes are
  * only for cards whose drawn rows overlap: cards are split into overlap groups
  * (also through chains: A-B and B-C put A, B and C in one group), and each
  * group divides the full column width among its own lanes. A card that
@@ -19,7 +20,6 @@ import { runMinutes } from "./gpuState.js";
 export const DAYS = 7; // days on one Timeline page: a week, Monday first
 export const ROWS_PER_DAY = (24 * 60) / SLOT_MINUTES;
 export const PAGE_ROWS = DAYS * ROWS_PER_DAY;
-export const MIN_ROWS = 12; // 6 hours, so a short task stays visible however small the days are
 
 /** End-exclusive time ranges share some time. */
 export const overlaps = (a, b) => a.plannedStart < b.plannedEnd && b.plannedStart < a.plannedEnd;
@@ -94,8 +94,8 @@ export function layoutMember(tasks, pageStart, days = DAYS) {
       // Clip to the page, so overlaps outside it don't split cards here.
       const rowStart = Math.max(0, Math.floor(rowOf(pageStart, t.plannedStart)));
       const realEnd = Math.min(pageRows, Math.ceil(rowOf(pageStart, t.plannedEnd)));
-      const rowEnd = Math.min(pageRows, Math.max(realEnd, rowStart + MIN_ROWS));
-      return { task: t, id: t.id, rowStart: Math.min(rowStart, rowEnd - MIN_ROWS), rowEnd, realRows: realEnd - rowStart };
+      const rowEnd = Math.max(realEnd, rowStart + 1);
+      return { task: t, id: t.id, rowStart, rowEnd, realRows: realEnd - rowStart };
     })
     .sort(compareCards);
 
