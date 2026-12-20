@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 import app
+import gpu
 import seed_demo
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -99,8 +100,16 @@ def build_empty(path):
 
 
 def verify(path):
-    """Open the database the way the Flask app does and check it is empty and usable."""
-    client = app.create_app(path, gpu_detector=lambda: []).test_client()
+    """Open the database the way the Flask app does and check it is empty and usable.
+
+    This machine's GPUs are left out: with them on, create_app() would add them to
+    the board (sync_local_gpus) and the check would see them instead of the demo's."""
+    client = app.create_app(
+        path,
+        gpu_detector=lambda: [],
+        gpu_monitor=gpu.LocalGpuMonitor(query=gpu.no_local_gpus),
+        estimate_backlog=False,
+    ).test_client()
     board = client.get("/api/board")
     schedule = client.get("/api/gpus")
     if board.status_code != 200 or schedule.status_code != 200:

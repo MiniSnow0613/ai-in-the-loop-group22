@@ -9,6 +9,7 @@ import pytest
 
 import app
 import create_empty_demo
+import gpu
 import seed_demo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -83,6 +84,24 @@ def test_creates_empty_demo_with_demo_members_and_gpus(tmp_path):
     flags = {k for (k,) in query(db, "SELECT key FROM meta")}
     assert {"seeded", "gpus_seeded", "dependencies_migrated"} <= flags
     assert not list(tmp_path.glob("*.tmp-*"))
+
+
+def test_works_on_a_machine_with_its_own_gpu(tmp_path, monkeypatch):
+    """The check must not depend on this machine's GPUs: with local GPU detection on
+    (the default outside the tests) and a GPU found, it used to see that GPU instead
+    of the demo's two and refuse to create the board."""
+    one_gpu = [{
+        "index": 0, "uuid": "GPU-0", "model": "NVIDIA GeForce RTX 4090", "memoryTotalMb": 24564,
+        "memoryUsedMb": 0, "utilization": 0, "processes": [],
+    }]
+    real_monitor = gpu.LocalGpuMonitor
+    monkeypatch.setenv("BOARD_LOCAL_GPUS", "1")
+    monkeypatch.setattr(gpu, "LocalGpuMonitor",
+                        lambda query=None, **kw: real_monitor(query=lambda: list(one_gpu), host="lab", **kw))
+    db = tmp_path / "board_empty_demo.db"
+    code, output, _ = run(db)
+    assert code == create_empty_demo.EXIT_OK, output
+    assert query(db, "SELECT id, name, memory_gb FROM gpus ORDER BY position") == list(seed_demo.GPUS)
 
 
 def test_flask_restart_keeps_board_empty(tmp_path):
