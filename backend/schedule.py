@@ -487,8 +487,10 @@ def apply_change(tasks, task_id, planned_start=KEEP, planned_end=KEEP, prerequis
 
 def past_issues(old, new, now):
     """New planned times can't lie in the past. `old` and `new` are the task
-    before and after the change; only a start or end that changes is checked."""
-    if now is None:
+    before and after the change; only a start or end that changes is checked.
+    A completed task (status as stored, before this change) is a record of
+    work already done, not a plan, so it may be put on past times."""
+    if now is None or not _open(old):
         return []
     start, end = _range(new)
     if start is None:

@@ -119,3 +119,13 @@
 ## 2026-12-19 — Transfer code steward
 **What:** Handed over the code steward role from MiniSnow0613 to GalahadJr-1214.
 **Why:** Routine role rotation / workload balancing.
+
+## 2026-12-20 — Timeline cards are drawn at their real time
+**What:** A card's height on the Timeline is now its real planned time, instead of at least 6 hours. A card too low for text is a thin bar; its title is in the tooltip, and clicking it opens the details.
+**Why:** With the 6-hour minimum, a 1-hour task looked like 6 hours, tasks that did not overlap were split into lanes, and dragging the top edge of a short card moved the whole card.
+**Alternative rejected:** Keeping the minimum and only fixing the drag. The drag felt right, but the times on screen were still wrong.
+
+## 2026-12-20 — Completed tasks can be placed on past times
+**What:** The "no planning in the past" rule now applies only to open tasks. A task already marked completed can be moved or resized onto past times, so it can show when the work really happened. Mark it completed first, then move it.
+**Why:** A completed task is a record of work done, not a plan. Blocking it from the past meant a task finished yesterday, or earlier than planned, could not show its real time.
+**Alternative rejected:** Dropping the past rule for all tasks. Open tasks are plans, and a plan that starts in the past is a mistake the board should catch.
