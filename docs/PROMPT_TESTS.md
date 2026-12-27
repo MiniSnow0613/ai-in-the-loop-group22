@@ -25,7 +25,7 @@ For Q cases the script checks that the reply is exactly the expected board answe
 | Adding tasks to an existing board | C1–C2 | 1 pass, 1 partial (duplicates) |
 | GPU estimate | G1–G7 | "Needed" right in all 7; 2 hours outside the expected range (G1, G5); 1 reason in the wrong language (G6) |
 | Workload estimate | W1–W6 | 5 OK, 1 difficulty too low |
-| GPU estimate with the team's hardware (2026-12-14) | H1–H4 | Not run yet |
+| GPU estimate with the team's hardware (2026-12-24) | H1–H4 | "Needed" and hours in range in all 4; H1/H2 pair OK; H3/H4 pair failed (small GPU got fewer hours) and both reasons in the wrong language |
 | Number of tasks, limit 20, output limit 4096 tokens (2026-12-18) | K1–K4 | 4 OK (K3 on a re-run, close to the output limit) |
 
 ## Messages that are not work to plan (`SYSTEM_PROMPT`)
@@ -141,13 +141,14 @@ Each pair is the same task on a small GPU and on large GPUs. A case passes when 
 
 | Case | Task (title · description) | Team GPUs | Expected | Observed | Date · model |
 |---|---|---|---|---|---|
-| H1 | Fine-tune a 7B language model with LoRA · 3 epochs on 50k instruction pairs. | 1 × RTX 2050 (4 GB) | needed, 24–336 h; more than H2 | Not run yet | |
-| H2 | Fine-tune a 7B language model with LoRA · 3 epochs on 50k instruction pairs. | 4 × A100 80 GB | needed, 2–96 h | Not run yet | |
-| H3 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | 1 × RTX 2050 (4 GB) | needed, 4–200 h; more than H4; reason in Chinese | Not run yet | |
-| H4 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | 4 × A100 80 GB | needed, 1–72 h; reason in Chinese | Not run yet | |
+| H1 | Fine-tune a 7B language model with LoRA · 3 epochs on 50k instruction pairs. | 1 × RTX 2050 (4 GB) | needed, 24–336 h; more than H2 | needed, 35 h (more than H2's 18 h): "LoRA on 7B model with 4 GB GPU requires many gradient accumulations". **OK** | 2026-12-24 · Groq openai/gpt-oss-20b |
+| H2 | Fine-tune a 7B language model with LoRA · 3 epochs on 50k instruction pairs. | 4 × A100 80 GB | needed, 2–96 h | needed, 18 h in total (about 4.5 h on each of the 4 GPUs). **OK** | 2026-12-24 · Groq openai/gpt-oss-20b |
+| H3 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | 1 × RTX 2050 (4 GB) | needed, 4–200 h; more than H4; reason in Chinese | needed, 30 h ("~1.5 h per epoch"). In range, but **fewer** hours than H4 and the reason is in English. **Partial** | 2026-12-24 · Groq openai/gpt-oss-20b |
+| H4 | 重新訓練模型 · 用新版資料集訓練 policy，大約跑 20 個 epoch。 | 4 × A100 80 GB | needed, 1–72 h; reason in Chinese | needed, 40 h ("~2 GPU-hrs per epoch"). In range, but more hours than H3 and the reason is in English. **Partial** | 2026-12-24 · Groq openai/gpt-oss-20b |
 
 History:
-- 2026-12-14: Cases added with the hardware line. Not run against the real model yet: run `run_prompt_cases.py H G` and fill in the table before changing a provider's default model.
+- 2026-12-14: Cases added with the hardware line. Not run against the real model at that time: run `run_prompt_cases.py H G` and fill in the table before changing a provider's default model.
+- 2026-12-24: First run of H1–H4, one run each. The script printed OK for all 4 because it only checks "needed" and the hours range; the pair comparison and the language were judged by reading. H1/H2 passed. H3/H4 failed the pair check (30 h on the RTX 2050, 40 h on the 4 A100s), and both reasons came back in English although the task is in Chinese (same problem as G6). The task names no model or dataset size, so the model guesses the time per epoch separately in each call. The prompt was not changed. G1–G7 were not re-run with `Team GPUs: unknown` yet. On a Windows console with the cp950 code page the script crashed while printing H2's answer; set `PYTHONIOENCODING=utf-8` before running it.
 
 ## Workload estimate (the `work` part of `TASK_ESTIMATE_PROMPT` and of `SYSTEM_PROMPT`)
 
